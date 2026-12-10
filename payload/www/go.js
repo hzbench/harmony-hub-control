@@ -94,10 +94,15 @@ async function operation(id, seconds=45) {
   await api('operations',{id,action:'cancel'});throw Error('Operation timed out and was cancelled.');
 }
 async function loadDevices() {
-  const inventory=await api('devices');state.devices=(inventory.devices||[]).map(d=>({...d,transport:'ir'}));
-  const bluetooth=await api('bluetooth/devices');state.devices.push(...(bluetooth.devices||[]).map(d=>({...d,transport:'bluetooth'})));
-  // Rokus are an extra: if this one request fails the other devices still show.
-  try {const network=await api('network/devices');state.devices.push(...(network.devices||[]).map(d=>({...d,transport:'roku'})));} catch {/* api() has flagged the connection */}
+  const inventory=await api('devices'), bluetooth=await api('bluetooth/devices');
+  // Built aside and swapped in whole: this runs again on every reconnect, and a remote that is already on screen
+  // looks its devices up here, so the list must never be half filled while the requests are in flight.
+  const list=[...(inventory.devices||[]).map(d=>({...d,transport:'ir'})),...(bluetooth.devices||[]).map(d=>({...d,transport:'bluetooth'}))];
+  // Rokus are an extra: if this one request fails the other devices still show, and the Rokus already known stay
+  // (their buttons are still on screen). An answer, even an empty one, is the truth: a removed Roku goes.
+  try {const network=await api('network/devices');list.push(...(network.devices||[]).map(d=>({...d,transport:'roku'})));}
+  catch {list.push(...state.devices.filter(d=>d.transport==='roku'));}   // api() has flagged the connection
+  state.devices=list;
   // The devices decide what the lock-screen buttons press (a removed Roku, say), so the app hears again.
   announceRunning();
 }
@@ -752,9 +757,16 @@ function deviceRemoteHtml(device) {
 }
 
 // --- command sending (same tap / press-and-hold behaviour as app.js) ---
+// A button whose device is not in the list (the hub no longer has it, or the list is being reloaded): say so and
+// look again, rather than failing on the missing device. Not boot(): that redraws the screen and clears the notice.
+function deviceMissing() {
+  notice('That device isn\u2019t available right now. Try again in a moment.',true);
+  loadDevices().catch(()=>{/* api() has flagged the connection */});
+}
 async function tap(button) {
   if(!await ensureOnline())return notice(OFFLINE_NOTICE,true);
   const device=state.devices.find(d=>d.id===button.dataset.device);
+  if(!device)return deviceMissing();
   try {notice('');const op=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:device.transport,mode:'tap'});const result=await operation(op.id);if(result.state!=='completed')notice('Command cancelled.');}
   catch(error){notice(error.message,true);}
 }
@@ -773,6 +785,7 @@ function beginHold(button,pointerId=null) {
   button.classList.add('is-held');button.setAttribute('aria-pressed','true');
   hold.timer=setTimeout(async()=>{
     const device=state.devices.find(d=>d.id===button.dataset.device);
+    if(!device){stopHold(false);deviceMissing();return;}
     if(device.transport!=='ir'){stopHold(true);return;}  // only IR has a held transmission
     hold.started=true;
     try {
