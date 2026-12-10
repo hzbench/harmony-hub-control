@@ -18,7 +18,7 @@ const el=id=>elements[id]||=({id,dataset:{},classList:{add(){},remove(){}},hidde
 const context=vm.createContext({document:{getElementById:el,title:'',body:{dataset:{}},addEventListener(type,fn,capture){(context.listeners||(context.listeners=[])).push({type,fn,capture});},createElement:tag=>({tagName:tag.toUpperCase()}),hidden:false},window:{addEventListener(){},scrollTo(){}},location:{hash:'',replace(url){context.replaced=url;},assign(url){context.assigned=url;}},history:{replaceState(){},pushState(){context.pushed=(context.pushed||0)+1;},back(){context.backed=(context.backed||0)+1;}},
   confirm:message=>{(context.confirmed||(context.confirmed=[])).push(message);return context.confirmAnswer!==false;},navigator:{vibrate(){context.vibrated=(context.vibrated||0)+1;}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},setTimeout:()=>0,clearTimeout(){},fetch:async()=>{throw new TypeError('offline');},AbortController,URL,structuredClone,atob});
 const inert=source.replace(/\n  boot\(\);\n\}\s*$/,'\n}');assert.notEqual(inert,source,'boot() auto-run not found');
-vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses};',context);
+vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses};',context);
 const {parseRoute,routeHash,connection,state,needsFullUi,api,show}=context.exports;
 
 assert.deepEqual(JSON.parse(JSON.stringify(parseRoute(''))),{name:'activities',params:[]});
@@ -1386,7 +1386,7 @@ console.log('The owner can name the hub and the app is told');
   assert.equal(writes.length,1);assert.equal(writes[0].revision,7);
   assert.deepEqual(writes[0].configuration.networkDevices.map(d=>[d.name,d.model,d.host,d.kind]),[['Den <TV>','tv','192.168.1.50','roku'],['Bedroom','player','10.1.2.3','roku']]);
   assert.match(writes[0].configuration.networkDevices[1].id,/^roku_[0-9a-f]{8}$/);
-  assert.deepEqual(state.devices.map(d=>[d.name,d.transport]),[['Den <TV>','roku'],['Bedroom','roku']],'Rokus are loaded as devices');
+  assert.deepEqual(JSON.parse(JSON.stringify(state.devices.map(d=>[d.name,d.transport]))),[['Den <TV>','roku'],['Bedroom','roku']],'Rokus are loaded as devices');
   assert.match(content.innerHTML,/Bedroom/);
   // Test sends the connection query, not a key.
   await content.onclick({target:{closest:sel=>sel==='[data-roku-test]'?{dataset:{rokuTest:'roku_a'}}:null}});
@@ -1425,7 +1425,41 @@ console.log('The owner can name the hub and the app is told');
   // If the Roku list cannot be fetched the other devices still load.
   {
     const normal=context.api;context.api=async(path,body)=>{if(path==='network/devices')throw Error('not found');if(path==='devices')return {devices:[{id:'1',name:'TV',commands:[]}]};if(path==='bluetooth/devices')return {devices:[]};return normal(path,body);};
-    await context.exports.loadDevices();assert.deepEqual(state.devices.map(d=>d.id),['1']);context.api=normal;
+    state.devices=[];
+    await context.exports.loadDevices();assert.deepEqual(JSON.parse(JSON.stringify(state.devices.map(d=>d.id))),['1']);context.api=normal;
+  }
+  // ...and the Rokus already known stay while only that request fails (their buttons are on screen), so a press still finds them;
+  // a Roku list that answers, even empty, is the truth, and the list is never half filled while requests are in flight.
+  {
+    const normal=context.api;let failRokus=true;const seen=[];
+    context.api=async path=>{
+      if(path==='network/devices'){if(failRokus)throw new TypeError('offline');return {devices:[]};}
+      seen.push(state.devices.map(d=>d.id).join());   // what a press would see right now
+      return path==='devices'?{devices:[{id:'1',name:'TV',commands:[]}]}:{devices:[]};
+    };
+    state.devices=[{id:'roku_x',name:'Roku',transport:'roku',commands:[]}];
+    await context.exports.loadDevices();
+    assert.deepEqual(JSON.parse(JSON.stringify(state.devices.map(d=>d.id))),['1','roku_x'],'the known Roku stays when its request fails');
+    assert.deepEqual(seen,['roku_x','roku_x'],'the old list stays whole until the new one is ready');
+    failRokus=false;await context.exports.loadDevices();
+    assert.deepEqual(JSON.parse(JSON.stringify(state.devices.map(d=>d.id))),['1'],'an answer without the Roku removes it');
+    context.api=normal;
+  }
+  // A press on a button whose device is not in the list says so, looks again, and does not throw or send.
+  {
+    const normal=context.api,sent=[];let reloads=0;
+    context.api=async(path,body)=>{if(body)sent.push(path);if(path==='devices')reloads++;return {devices:[],ok:true};};
+    state.online=true;state.devices=[];el('notice').textContent='';
+    await context.exports.tap({dataset:{device:'roku_gone',command:'Home'}});
+    assert.match(el('notice').textContent,/isn\u2019t available right now/);assert.equal(el('notice').dataset.error,'true');
+    assert.deepEqual(sent,[],'nothing was sent');assert.equal(reloads,1,'the device list is fetched again');
+    // The same for a press-and-hold: the timer must not throw on the missing device.
+    const timers=[];const realSet=context.setTimeout;context.setTimeout=fn=>timers.push(fn);context.clearInterval=()=>{};
+    el('notice').textContent='';reloads=0;
+    context.exports.beginHold({dataset:{device:'roku_gone',command:'Home'},classList:{add(){},remove(){}},setAttribute(){}});
+    await timers.at(-1)();
+    assert.match(el('notice').textContent,/isn\u2019t available right now/);assert.equal(state.hold,null,'the hold is released');
+    assert.deepEqual(sent,[]);context.setTimeout=realSet;delete context.clearInterval;context.api=normal;
   }
   // Favorite channels: pick which of the Roku's channels get a button, and save them with the Roku.
   {
