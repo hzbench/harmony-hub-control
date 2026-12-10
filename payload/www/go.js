@@ -68,6 +68,7 @@ function ensureOnline() {
   return probing;
 }
 const OFFLINE_NOTICE = 'The hub is disconnected. Check the connection and try again.';
+const TIMEOUT_MESSAGE = 'The hub did not answer in time. Try again.', UNREACHABLE_MESSAGE = 'Could not reach the hub. Check the connection and try again.';
 async function api(path, body) {
   const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),12000);
   try {
@@ -76,7 +77,12 @@ async function api(path, body) {
     const result=await response.json();connection(true);
     if(!response.ok || result.ok===false) {throw Object.assign(Error(result.error||`Request failed (${response.status})`),{status:response.status});}
     return result;
-  } catch(error) {if(error.name==='AbortError'||error instanceof TypeError)connection(false);throw error;}
+  } catch(error) {
+    // The browser's own wording ("signal is aborted without reason", "Failed to fetch", "Load failed") means nothing to a person.
+    if(error.name==='AbortError') {connection(false);throw Object.assign(Error(TIMEOUT_MESSAGE),{timedOut:true});}
+    if(error instanceof TypeError) {connection(false);throw Object.assign(Error(UNREACHABLE_MESSAGE),{unreachable:true});}
+    throw error;
+  }
   finally {clearTimeout(timeout);}
 }
 // Same polling contract as app.js's operation(): resolves with the finished

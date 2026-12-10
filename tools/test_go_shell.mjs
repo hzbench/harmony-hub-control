@@ -31,6 +31,22 @@ assert.equal(routeHash('activity','a/b c'),'#/activity/a%2Fb%20c');
 assert.equal(parseRoute(routeHash('activity','a/b c')).params[0],'a/b c');
 console.log('Hash routing parses tabs and drill-ins, decodes params and falls back to Activities');
 
+// A request the hub does not answer in time, or that cannot be sent at all, says so in words, and marks the hub offline.
+{
+  const realFetch=context.fetch,rejected=async(error)=>{context.fetch=async()=>{throw error;};try{await api('session');}catch(caught){return caught;}finally{context.fetch=realFetch;}};
+  const timedOut=await rejected(Object.assign(new Error('signal is aborted without reason'),{name:'AbortError'}));
+  assert.equal(timedOut.message,'The hub did not answer in time. Try again.');assert.equal(timedOut.timedOut,true);assert.equal(state.online,false);
+  state.online=null;
+  const unreachable=await rejected(vm.runInContext("new TypeError('Load failed')",context))   // made in the page's own realm, like a browser's;
+  assert.equal(unreachable.message,'Could not reach the hub. Check the connection and try again.');assert.equal(state.online,false);
+  // The hub's own answers keep their wording and do not mark it offline.
+  state.online=null;context.fetch=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'The hub is busy.'})});
+  const busy=await api('x',{}).catch(e=>e);context.fetch=realFetch;
+  assert.equal(busy.message,'The hub is busy.');assert.equal(busy.status,409);assert.equal(state.online,true);
+  state.online=null;   // as the page starts, for what follows
+}
+console.log('A timed-out or unreachable hub is reported in words, not the browser\u2019s wording');
+
 // A button must let a vertical swipe scroll the page: touch-action none on a remote's buttons made the remote
 // impossible to scroll from anywhere a button was. (The press itself is cancelled by pointercancel when a pan starts.)
 {
