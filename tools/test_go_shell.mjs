@@ -15,7 +15,7 @@ console.log('Entry page and shell script use no inline styles or scripts (CSP-sa
 
 const elements={}, store=new Map();
 const el=id=>elements[id]||=({id,dataset:{},classList:{add(){},remove(){}},hidden:false,textContent:'',innerHTML:'',title:'',attrs:{},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},focus(){},addEventListener(){},querySelectorAll:()=>[],querySelector(sel){return (this.found||={})[sel]||={dataset:{},hidden:false};}});
-const context=vm.createContext({document:{getElementById:el,title:'',body:{dataset:{}},addEventListener(type,fn,capture){(context.listeners||(context.listeners=[])).push({type,fn,capture});},createElement:tag=>({tagName:tag.toUpperCase()}),hidden:false},window:{addEventListener(){},scrollTo(){}},location:{hash:'',replace(url){context.replaced=url;},assign(url){context.assigned=url;}},history:{replaceState(){},pushState(){context.pushed=(context.pushed||0)+1;},back(){context.backed=(context.backed||0)+1;}},
+const context=vm.createContext({document:{getElementById:el,title:'',body:{dataset:{}},addEventListener(type,fn,capture){(context.listeners||(context.listeners=[])).push({type,fn,capture});},createElement:tag=>({tagName:tag.toUpperCase()}),hidden:false},window:{addEventListener(type,fn){(this.listeners||(this.listeners=[])).push({type,fn});},scrollTo(){}},location:{hash:'',replace(url){context.replaced=url;},assign(url){context.assigned=url;}},history:{replaceState(){},pushState(){context.pushed=(context.pushed||0)+1;},back(){context.backed=(context.backed||0)+1;}},
   confirm:message=>{(context.confirmed||(context.confirmed=[])).push(message);return context.confirmAnswer!==false;},navigator:{vibrate(){context.vibrated=(context.vibrated||0)+1;}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},setTimeout:()=>0,clearTimeout(){},fetch:async()=>{throw new TypeError('offline');},AbortController,URL,structuredClone,atob});
 const inert=source.replace(/\n  boot\(\);\n\}\s*$/,'\n}');assert.notEqual(inert,source,'boot() auto-run not found');
 vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses};',context);
@@ -563,6 +563,86 @@ assert.deepEqual(J(await press('up')),[['tv','VolumeUp']]);
 sent.length=0;for(let i=0;i<3;i++)context.window.harmonyHardwareVolume('up');for(let i=0;i<5;i++)await flush();
 assert.deepEqual(sent.map(c=>c.command),['VolumeUp','VolumeUp','VolumeUp']);
 console.log('Quick volume presses are all sent, and going offline drops the ones still waiting');
+
+// ---- Hardware volume keys that hold ----
+{
+  const realTimers=['setTimeout','clearTimeout','setInterval','clearInterval'].map(name=>[name,context[name]]);
+  const timers=new Map();let sequence=0,fail=null;
+  context.setTimeout=(fn,ms)=>{timers.set(++sequence,{fn,ms});return sequence;};
+  context.setInterval=context.setTimeout;
+  context.clearTimeout=context.clearInterval=id=>timers.delete(id);
+  context.api=async(path,body)=>{sent.push({path,...body});if(fail?.(path,body))throw Error('lost');return {id:'op',state:'running'};};
+  const fire=async ms=>{for(const [id,t] of [...timers])if(t.ms===ms){if(ms===300)timers.delete(id);await t.fn();}await flush();};
+  const down=d=>context.window.harmonyVolumeDown(d),up=d=>context.window.harmonyVolumeUp(d);
+  const sends=()=>sent.filter(c=>c.path==='commands/send').map(c=>[c.deviceId,c.command,c.mode]);
+  const cancels=()=>sent.filter(c=>c.action==='cancel').length;
+  const reset=()=>{sent.length=0;timers.clear();fail=null;state.online=true;};
+  const emit=async(target,type)=>{for(const l of target.listeners)if(l.type===type)l.fn({type});await flush();};
+  setActivity({id:'a',steps:[{deviceId:'tv'}]});
+
+  // A quick release is one tap.
+  reset();assert.equal(down('up'),true);assert.deepEqual(sends(),[],'nothing is sent before the release or 300 ms');
+  assert.equal(up('up'),true);await flush();await fire(300);
+  assert.deepEqual(J(sends()),[['tv','VolumeUp','tap']]);assert.equal(state.hold,null);
+
+  // Holding starts an IR hold at 300 ms, renews it, and the release cancels it. Auto-repeat calls add nothing.
+  reset();assert.equal(down('down'),true);assert.equal(down('down'),true);await fire(300);
+  assert.equal(down('down'),true);await fire(250);
+  assert.deepEqual(J(sends()),[['tv','VolumeDown','hold']]);
+  assert.equal(sent.filter(c=>c.action==='keepalive').length,1);
+  assert.equal(up('down'),true);await flush();
+  assert.equal(cancels(),1);assert.equal(state.hold,null);assert.equal(timers.size,0);
+  assert.equal(sends().length,1,'no tap after a hold');
+
+  // Releasing the other key leaves the hold alone.
+  reset();down('up');await fire(300);up('down');await flush();
+  assert.ok(state.hold);assert.equal(cancels(),0);up('up');await flush();assert.equal(cancels(),1);
+
+  // Hiding the page, leaving it or losing the network ends the hold; the next press works.
+  for(const [target,type] of [[context.window,'blur'],[context.window,'pagehide'],[context.window,'offline'],[context,'visibilitychange']]){
+    reset();down('up');await fire(300);context.document.hidden=type==='visibilitychange';
+    await emit(target===context?{listeners:context.listeners}:target,type);context.document.hidden=false;
+    assert.equal(state.hold,null,type);assert.equal(cancels(),1,type);assert.equal(timers.size,0,type);
+    up('up');await flush();assert.equal(sends().length,1,type+': the release sends nothing more');
+  }
+  reset();down('up');await fire(300);await emit(context.window,'blur');sent.length=0;
+  down('up');await fire(300);assert.equal(sends().length,1,'a release the page never heard does not block the key');
+  up('up');await flush();
+
+  // A lost connection ends the hold, and auto-repeat does not send it again.
+  for(const lost of [(path,body)=>body?.action==='keepalive',path=>path==='commands/send']){
+    reset();fail=lost;down('up');await fire(300);await fire(250);
+    assert.equal(state.hold,null);assert.equal(timers.size,0);
+    assert.equal(down('up'),true);await fire(300);
+    assert.equal(sends().length,1,'nothing is sent again');
+    up('up');await flush();assert.equal(sends().length,1);
+  }
+
+  // Only IR has a held transmission: a Bluetooth target gets tap after tap until the release.
+  reset();state.devices[0].transport='bluetooth';down('up');await fire(300);await fire(400);await fire(400);up('up');await flush();
+  assert.deepEqual(J(sends()),Array(3).fill(['tv','VolumeUp','tap']));assert.equal(sent.filter(c=>c.action==='keepalive').length,0);
+  assert.equal(timers.size,0);assert.equal(state.hold,null);
+  // A failed send ends the repeating.
+  reset();fail=path=>path==='commands/send';down('up');await fire(300);await fire(400);
+  assert.equal(sends().length,1);assert.equal(state.hold,null);up('up');await flush();assert.equal(sends().length,1);
+  reset();state.devices[0].transport='ir';
+
+  // The other volume key going down does not lose a press that was not sent yet.
+  down('up');down('down');await flush();up('up');up('down');for(let i=0;i<5;i++)await flush();
+  assert.deepEqual(J(sends().map(c=>c[1])),['VolumeUp','VolumeDown']);
+
+  // No target: false, and nothing is sent.
+  for(const activity of [null,{id:'a',steps:[{deviceId:'missing'}]}]){
+    reset();setActivity(activity);if(!activity)state.config={activities:[]};
+    assert.equal(down('up'),false);assert.equal(up('up'),false);await fire(300);assert.deepEqual(sent,[]);assert.equal(state.hold,null);
+  }
+  reset();state.config=null;assert.equal(down('up'),false);assert.equal(up('up'),false);
+
+  for(const [name,value] of realTimers)context[name]=value;
+  context.api=async(path,body)=>{sent.push({path,...body});return {id:'op'};};
+  setActivity({id:'a',steps:[{deviceId:'tv'}]});
+}
+console.log('Volume keys tap on a quick release, hold IR until released, hidden or disconnected, and report when there is no target');
 // Regression: an empty reserved notice has no height unless the rule gives it one,
 // which let "Sent to the hub." push the whole remote down under the user's finger.
 assert.match(css,/body\[data-reserve-notice=true\] #notice\{min-height:\d+px\}/);

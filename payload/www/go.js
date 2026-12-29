@@ -390,6 +390,8 @@ async function installRelease({release, manifest}, say) {
   await api('updates/apply',{});
   return waitForHub(manifest.version, say);
 }
+// The Android app lets the screen go off outside remotes; an upload must not be cut short by that.
+function keepScreenOn(busy) {try {window.HarmonyNative?.setKeepScreenOn?.(busy);} catch {/* no native bridge */}}
 function renderUpdate(ctx) {
   if(!owner())return placeholder(ctx,'Only the hub owner can install software updates.');
   ctx.content.innerHTML = `<div class="card-form"><h2>Hub software</h2>
@@ -430,6 +432,7 @@ function renderUpdate(ctx) {
     const version = chosen.manifest.version;
     if(!confirm(`Install version ${version}? The hub will restart, which takes a minute or two.`))return;
     updateBusy = true;node('[data-install-update]').disabled = true;
+    keepScreenOn(true);
     try {
       const done = await installRelease(chosen, say);
       if(done.outcome==='ok') {
@@ -442,7 +445,7 @@ function renderUpdate(ctx) {
       } else say(`The hub reports version ${done.version||'(unknown)'}, not ${version}. ${done.result}`);
       api('updates/status').then(showVersion,()=>{});
     } catch(error) {say(error.message);if(onScreen())notice(error.message,true);}
-    finally {updateBusy = false;if(onScreen()&&chosen)node('[data-install-update]').disabled = false;}
+    finally {keepScreenOn(false);updateBusy = false;if(onScreen()&&chosen)node('[data-install-update]').disabled = false;}
   };
 }
 function renderRoku(ctx) {
@@ -786,6 +789,7 @@ async function tap(button) {
   if(!await ensureOnline())return notice(OFFLINE_NOTICE,true);
   const device=state.devices.find(d=>d.id===button.dataset.device);
   if(!device)return deviceMissing();
+  if(button.volumeKey)return sendVolume({deviceId:device.id,command:button.dataset.command,transport:device.transport||'ir',mode:'tap'});
   try {notice('');const op=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:device.transport,mode:'tap'});const result=await operation(op.id);if(result.state!=='completed')notice('Command cancelled.');}
   catch(error){notice(error.message,true);}
 }
@@ -831,7 +835,8 @@ async function renewHold(hold) {
   }
 }
 function beginHold(button,pointerId=null) {
-  stopHold(false);
+  // A volume key replaced before its tap went out still sends it.
+  stopHold(!!state.hold?.button.volumeKey);
   // A press that finds the hub offline checks once instead of sending; a hold can't wait for that, so press again.
   if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
   const hold={button,pointerId,stopped:false,started:false};state.hold=hold;
@@ -839,7 +844,10 @@ function beginHold(button,pointerId=null) {
   hold.timer=setTimeout(async()=>{
     const device=state.devices.find(d=>d.id===button.dataset.device);
     if(!device){stopHold(false);deviceMissing();return;}
-    if(device.transport!=='ir'){stopHold(true);return;}  // only IR has a held transmission
+    if(device.transport!=='ir'){   // only IR has a held transmission
+      if(button.volumeKey)repeatVolume(hold);else stopHold(true);
+      return;
+    }
     hold.started=true;
     try {
       const queued=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:'ir',mode:'hold'});hold.id=queued.id;
@@ -847,6 +855,18 @@ function beginHold(button,pointerId=null) {
       hold.waiting=0;hold.queuedAt=Date.now();hold.renew=setInterval(()=>renewHold(hold),KEEPALIVE_MS);
     }catch(error){if(state.hold===hold)stopHold(false);notice(error.message,true);}
   },300);
+}
+// A volume key held on a Roku or Bluetooth device sends tap after tap, each only once the one before has finished,
+// so nothing piles up behind a slow hub. A failed send ends it.
+const VOLUME_REPEAT_MS = 400;
+function repeatVolume(hold) {
+  hold.started=true;hold.repeating=true;
+  const since=Date.now();
+  tap(hold.button);
+  hold.renew=setInterval(()=>{
+    if(Date.now()-since>=HOLD_LIMIT_MS)return stopHold(false);
+    if(!volumeSending)tap(hold.button);
+  },VOLUME_REPEAT_MS);
 }
 function bindCommands(root) {
   root.querySelectorAll('[data-command]').forEach(button=>{
@@ -862,7 +882,7 @@ function bindCommands(root) {
     button.addEventListener('contextmenu',event=>event.preventDefault());
   });
 }
-['blur','pagehide'].forEach(name=>window.addEventListener(name,()=>stopHold(false)));
+['blur','pagehide','offline'].forEach(name=>window.addEventListener(name,()=>stopHold(false)));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopHold(false);});
 // A channel picture that cannot be loaded (the Roku is off and the hub has none kept) falls back to the channel's name.
 // The hub fetches only a couple of pictures at a time and says "busy" to the rest, so a picture is asked for again a few
@@ -891,6 +911,7 @@ const VOLUME_WAITING = 5, VOLUME_LATE_MS = 3000;
 const volumeQueue = [];
 let volumeSending = false;
 function dropVolumeQueue() {volumeQueue.length=0;}
+function endVolume() {dropVolumeQueue();if(state.hold?.repeating)stopHold(false);}
 async function sendVolume(press) {
   if(volumeQueue.length<VOLUME_WAITING)volumeQueue.push({press,at:Date.now()});
   if(volumeSending)return;
@@ -900,9 +921,9 @@ async function sendVolume(press) {
       const {press:next,at}=volumeQueue.shift();
       if(Date.now()-at>VOLUME_LATE_MS)continue;
       const op=await api('commands/send',next), result=await operation(op.id);
-      if(result.state!=='completed')dropVolumeQueue();
+      if(result.state!=='completed')endVolume();
     }
-  } catch(error) {dropVolumeQueue();notice(error.message,true);}
+  } catch(error) {endVolume();notice(error.message,true);}
   finally {volumeSending=false;}
 }
 
@@ -936,17 +957,44 @@ function volumeTarget(activity, slot) {
   }
   return null;
 }
-window.harmonyHardwareVolume = function(direction) {
-  if(!state.config||!state.devices.length)return;
-  if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
+// What the volume keys would act on: {device, command}, or null.
+function hardwareTarget(direction) {
+  if(!state.config||!state.devices.length)return null;
   const slot=direction==='up'?'volumeup':'volumedown', route=parseRoute(location.hash);
   // On a device remote the keys drive that device, if it has a volume command;
   // otherwise (or elsewhere) they drive the running activity.
   const device=route.name==='device'&&state.devices.find(d=>d.id===route.params[0]);
-  const target=(device&&volumeTarget({steps:[{deviceId:device.id}]},slot))||(activeActivity()&&volumeTarget(activeActivity(),slot));
+  return (device&&volumeTarget({steps:[{deviceId:device.id}]},slot))||(activeActivity()&&volumeTarget(activeActivity(),slot))||null;
+}
+// One tap per call, for app versions that do not report the key's release.
+window.harmonyHardwareVolume = function(direction) {
+  if(!state.config||!state.devices.length)return;
+  if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
+  const target=hardwareTarget(direction);
   if(!target)return;
   sendVolume({deviceId:target.device.id,command:target.command,transport:target.device.transport||'ir',mode:'tap'});
 };
+// The key going down and coming up ('up' or 'down' names which volume key). It behaves like a button on the remote:
+// a quick release is a tap, an IR device is held from 300 ms. Both return whether there is a volume target.
+// A key already down ignores further calls (auto-repeat), so a hold that ended or failed is not started again.
+const keysDown = new Set();
+window.harmonyVolumeDown = function(direction) {
+  if(keysDown.has(direction))return true;
+  const target=hardwareTarget(direction);
+  if(!target)return false;
+  keysDown.add(direction);
+  beginHold({volumeKey:direction, dataset:{device:target.device.id,command:target.command}, classList:{add(){},remove(){}}, setAttribute(){}});
+  return true;
+};
+window.harmonyVolumeUp = function(direction) {
+  keysDown.delete(direction);
+  if(state.hold?.button.volumeKey!==direction)return !!hardwareTarget(direction);
+  stopHold(true);
+  return true;
+};
+// A hidden page may never hear the release. The hold itself is ended by the listeners above.
+['blur','pagehide'].forEach(name=>window.addEventListener(name,()=>keysDown.clear()));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)keysDown.clear();});
 
 function bindKeyboard(ctx) {
   ctx.content.querySelectorAll?.('[data-keyboard]').forEach(button=>button.addEventListener('click',()=>{
