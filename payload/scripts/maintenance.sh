@@ -6,7 +6,7 @@ ROOT=/data/codex/local
 WIFI_MISSES=5   # failed checks in a row before a reconnect; one check per watchdog round (30 s)
 WIFI_GAP=900    # seconds between two reconnects at least, however long the outage is
 # All state is in memory: nothing is written to flash per check.
-wifi_gateway=; wifi_answered=0; wifi_misses=0; wifi_last=; wifi_logged=0
+wifi_gateway=; wifi_answered=0; wifi_misses=0; wifi_last=; wifi_logged=0; wifi_conf=
 
 # Default gateway of ath0. The kernel prints it in the CPU's byte order, which is already the right one on this
 # big-endian hub.
@@ -31,6 +31,11 @@ wifi_busy() {
 
 wifi_check() {
   if wifi_busy; then wifi_misses=0; return; fi
+  # Another network may sit behind the same gateway address: changed settings start the watching over.
+  conf=$(cat /etc/wpa_supplicant.conf 2>/dev/null)
+  if [ "$conf" != "$wifi_conf" ]; then
+    wifi_conf=$conf; wifi_gateway=; wifi_answered=0; wifi_misses=0; wifi_logged=0
+  fi
   # Without a route (the link is down) the last known gateway is asked.
   route=$(wifi_route 2>/dev/null)
   if [ -n "$route" ] && [ "$route" != "$wifi_gateway" ]; then
