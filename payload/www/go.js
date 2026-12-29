@@ -80,7 +80,8 @@ async function api(path, body) {
       const result=await response.json().catch(error=>{
         if(error.name!=='SyntaxError')throw error;
         // The hub turns requests away in plain text when all its workers are taken.
-        connection(true);throw Object.assign(Error(response.status===503?BUSY_MESSAGE:`Request failed (${response.status})`),{status:response.status});
+        if(response.status===503||response.status===413)connection(true);
+        throw Object.assign(Error(response.status===503?BUSY_MESSAGE:`Request failed (${response.status})`),{status:response.status});
       });
       return {response,result};
     };
@@ -805,9 +806,9 @@ function holdOutcome(op) {
 function finishHold(hold) {hold.id=null;stopHold(false);}
 function failHold(hold,message) {hold.reported=true;if(!hold.stopped)stopHold(false);notice(message,true);}
 // The hub drops a hold 1.2 s after the last keepalive it handled. A quick hub gets one every 250 ms. While a reply is
-// outstanding the next one goes out after 500 ms, and never more than three wait, so a slow hub keeps the lease
-// without a growing queue. The replies carry the operation's state, so nothing else polls during a hold.
-const KEEPALIVE_MS = 250, KEEPALIVE_SLOW_MS = 500, KEEPALIVE_WAITING = 3, HOLD_LIMIT_MS = 45000;
+// outstanding the next one goes out after 750 ms, and never more than four wait, so a hub that answers up to about
+// 3 s late keeps the lease without a growing queue. The replies carry the operation's state, so nothing else polls during a hold.
+const KEEPALIVE_MS = 250, KEEPALIVE_SLOW_MS = 750, KEEPALIVE_WAITING = 4, HOLD_LIMIT_MS = 45000;
 async function renewHold(hold) {
   const now=Date.now(), id=hold.id;
   if(now-hold.queuedAt>=HOLD_LIMIT_MS)return failHold(hold,'Operation timed out and was cancelled.');
@@ -1561,8 +1562,9 @@ function show() {
 // This UI only handles an established, set-up session; pairing, claiming
 // and first-run setup stay in the original UI at "/".
 const needsFullUi = (session, config) => ['unpaired','pending'].includes(session.role) || session.buttonPending || (session.role==='owner' && config?.setupMode==='unselected');
-let sessionTimer;
+let sessionTimer, booting=0;
 async function boot() {
+  booting++;
   try {
     const session=await api('session');state.session=session;
     if(needsFullUi(session))return location.replace('/');
@@ -1579,6 +1581,7 @@ async function boot() {
     if(state.online!==false)notice(error.message,true);
     $('content').setAttribute('aria-busy','false');
   }
+  finally {booting--;}
 }
 // While the page is in front, look at what the hub says is running every few seconds; a hidden page stops.
 let activityTimer;
@@ -1595,7 +1598,8 @@ function schedulePoll() {clearTimeout(sessionTimer);if(!document.hidden)sessionT
 async function pollSession() {
   try {
     const session=await api('session');
-    if(!state.config||!state.session||session.role!==state.session.role||needsFullUi(session))await boot();
+    // A boot() still loading will set these itself.
+    if(!booting&&(!state.config||!state.session||session.role!==state.session.role||needsFullUi(session)))await boot();
   } catch {/* api() has already flagged the connection state; keep retrying */}
   finally {schedulePoll();}
 }

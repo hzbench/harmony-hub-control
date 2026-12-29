@@ -151,7 +151,7 @@ for(const [state,expected] of [['completed',stoppedNotice],['cancelled',stoppedN
 t=await held();Object.assign(t.hub,{state:'failed',result:{ok:false,error:'IR send failed'}});t.event('pointerup');await t.flush();
 assert.deepEqual(lastNotice(t),FAILED);assert.equal(cancels(t).length,1);
 // A slow hub: few keepalives wait, and it still handles one within every 1.2 s.
-for(const [latency,most] of [[200,1],[400,1],[700,2],[1000,3],[2000,3]]){
+for(const [latency,most] of [[200,1],[400,1],[700,1],[1000,2],[2000,3],[3000,4]]){
   t=await held({latency});await t.advance(12000);
   assert.ok(t.state.hold,latency+' ms: still held');assert.ok(t.hub.mostWaiting<=most,`${latency} ms: ${t.hub.mostWaiting} waiting`);
   assert.ok(t.hub.renewedAt.length>8);

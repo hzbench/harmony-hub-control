@@ -50,6 +50,9 @@ console.log('Hash routing parses tabs and drill-ins, decodes params and falls ba
     const plain=await api('x',{}).catch(e=>e);context.fetch=realFetch;
     assert.equal(plain.message,message);assert.equal(plain.status,status);assert.equal(state.online,true);assert.equal(sent,1);
   }
+  // Any other reply that is not JSON (a captive portal, say) does not show the hub as connected.
+  state.online=false;context.fetch=async()=>({ok:true,status:200,json:async()=>vm.runInContext("JSON.parse('<html>')",context)});
+  await assert.rejects(()=>api('x'),{message:'Request failed (200)'});context.fetch=realFetch;assert.equal(state.online,false);
   state.online=null;   // as the page starts, for what follows
 }
 console.log('A timed-out or unreachable hub is reported in words, not the browser\u2019s wording');
