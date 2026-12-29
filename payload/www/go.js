@@ -860,7 +860,7 @@ function bindCommands(root) {
     button.addEventListener('contextmenu',event=>event.preventDefault());
   });
 }
-['blur','pagehide'].forEach(name=>window.addEventListener(name,()=>stopHold(false)));
+['blur','pagehide','offline'].forEach(name=>window.addEventListener(name,()=>stopHold(false)));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopHold(false);});
 // A channel picture that cannot be loaded (the Roku is off and the hub has none kept) falls back to the channel's name.
 // The hub fetches only a couple of pictures at a time and says "busy" to the rest, so a picture is asked for again a few
@@ -913,14 +913,20 @@ function volumeTarget(activity, slot) {
   }
   return null;
 }
-window.harmonyHardwareVolume = function(direction) {
-  if(!state.config||!state.devices.length||hardwareVolumeBusy)return;
-  if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
+// What the volume keys would act on: {device, command}, or null.
+function hardwareTarget(direction) {
+  if(!state.config||!state.devices.length)return null;
   const slot=direction==='up'?'volumeup':'volumedown', route=parseRoute(location.hash);
   // On a device remote the keys drive that device, if it has a volume command;
   // otherwise (or elsewhere) they drive the running activity.
   const device=route.name==='device'&&state.devices.find(d=>d.id===route.params[0]);
-  const target=(device&&volumeTarget({steps:[{deviceId:device.id}]},slot))||(activeActivity()&&volumeTarget(activeActivity(),slot));
+  return (device&&volumeTarget({steps:[{deviceId:device.id}]},slot))||(activeActivity()&&volumeTarget(activeActivity(),slot))||null;
+}
+// One tap per call, for app versions that do not report the key's release.
+window.harmonyHardwareVolume = function(direction) {
+  if(!state.config||!state.devices.length||hardwareVolumeBusy)return;
+  if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
+  const target=hardwareTarget(direction);
   if(!target)return;
   hardwareVolumeBusy=true;
   api('commands/send',{deviceId:target.device.id,command:target.command,transport:target.device.transport||'ir',mode:'tap'})
@@ -928,6 +934,27 @@ window.harmonyHardwareVolume = function(direction) {
     .catch(error=>notice(error.message,true))
     .finally(()=>{hardwareVolumeBusy=false;});
 };
+// The key going down and coming up ('up' or 'down' names which volume key). It behaves like a button on the remote:
+// a quick release is a tap, an IR device is held from 300 ms. Both return whether there is a volume target.
+// A key already down ignores further calls (auto-repeat), so a hold that ended or failed is not started again.
+const keysDown = new Set();
+window.harmonyVolumeDown = function(direction) {
+  if(keysDown.has(direction))return true;
+  const target=hardwareTarget(direction);
+  if(!target)return false;
+  keysDown.add(direction);
+  beginHold({volumeKey:direction, dataset:{device:target.device.id,command:target.command}, classList:{add(){},remove(){}}, setAttribute(){}});
+  return true;
+};
+window.harmonyVolumeUp = function(direction) {
+  keysDown.delete(direction);
+  if(state.hold?.button.volumeKey!==direction)return !!hardwareTarget(direction);
+  stopHold(true);
+  return true;
+};
+// A hidden page may never hear the release. The hold itself is ended by the listeners above.
+['blur','pagehide'].forEach(name=>window.addEventListener(name,()=>keysDown.clear()));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)keysDown.clear();});
 
 function bindKeyboard(ctx) {
   ctx.content.querySelectorAll?.('[data-keyboard]').forEach(button=>button.addEventListener('click',()=>{
