@@ -358,6 +358,47 @@ def check_connections(server, port, request, press, wait_role, local, www):
     print("Connections: 12 and 40 idle sockets, slow senders, a client that does not read, JSON busy answers and no late POST passed")
 
 
+def check_asset_cache(port, www):
+    """A page the browser already has is not sent again; a changed one is."""
+    def get(route, tag=None, host=f"127.0.0.1:{port}"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", route, headers=dict({"Host": host}, **({} if tag is None else {"If-None-Match": tag})))
+        response = conn.getresponse(); body = response.read(); conn.close()
+        return response.status, dict(response.getheaders()), body
+
+    files = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/icons.svg": "icons.svg", "/profiles.js": "profiles.js",
+             "/go": "go.html", "/go/go.js": "go.js", "/go/go.css": "go.css"}
+    kept = {name: (www / name).read_bytes() if (www / name).exists() else None for name in files.values()}
+    try:
+        for route, name in files.items():
+            old, new = b"old " + name.encode(), b"new " + name.encode()
+            (www / name).write_bytes(old); stat = (www / name).stat()
+            status, full, body = get(route)
+            tag = full["ETag"]
+            assert status == 200 and body == old and re.fullmatch(r'"[0-9a-f]{32}"', tag), (route, status, full)
+            assert full["Cache-Control"] == "no-cache" and full["Content-Length"] == str(len(old)), (route, full)
+            for match in (tag, "W/" + tag, f'"other", {tag}', "*"):
+                status, headers, body = get(route, match)
+                assert status == 304 and body == b"", (route, match, status)
+                # A 304 replaces the stored headers, so it carries the same ones, security headers included.
+                assert headers == {k: v for k, v in full.items() if k not in ("Content-Type", "Content-Length")}, (route, headers)
+                assert "script-src 'self'" in headers["Content-Security-Policy"] and "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+                assert headers["X-Content-Type-Options"] == "nosniff" and headers["Referrer-Policy"] == "no-referrer"
+            for other in ("", '"other"', tag[:-2] + '"', tag.strip('"'), f'{tag}, "{"x" * 300}"'):
+                assert get(route, other)[::2] == (200, old), (route, other)
+            assert get(route, tag, "attacker.example")[0] == 403, "the Host check comes first"
+            # Same size and same date: the content alone decides.
+            (www / name).write_bytes(new); os.utime(www / name, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            status, headers, body = get(route, tag)
+            assert status == 200 and body == new and headers["ETag"] != tag, (route, status, headers)
+            assert get(route, headers["ETag"])[0] == 304, route
+    finally:
+        for name, content in kept.items():
+            if content is None: (www / name).unlink(missing_ok=True)
+            else: (www / name).write_bytes(content)
+    print("UI files: 304 for a matching ETag with the security headers, 200 after the file changes passed")
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix="harmony-local-") as directory:
         base = Path(directory)
@@ -1058,6 +1099,7 @@ exec cat '{base}/wpa-status.txt'
             assert json.loads((resources / "DeviceList.json").read_text()) == fixtures["DeviceList"]
             assert not (journal / "pending").exists()
             check_resources(request, cookie, csrf, resources)
+            check_asset_cache(port, www)
             check_connections(server, port, request, press, wait_role, local, www)
             print("Local API: pairing, approval/revocation, ownership, origin/CSRF, revisions, backups, cancellation, signature/framing validation and crash recovery passed")
         finally:

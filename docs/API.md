@@ -19,6 +19,13 @@ of more than 5; otherwise the hub closes the connection and does not act on the 
 It also gives up on a client that takes none of the reply for 10 seconds, and on any
 request 45 seconds after receiving it.
 
+## Page Files
+
+The pages, scripts, styles and icons (`/`, `/app.js`, `/go`, `/go/go.js`, ...) are sent with
+`Cache-Control: no-cache` and an `ETag` made from the file's content. A browser asks again on
+every open, but when its `If-None-Match` still matches, the hub answers 304 without the file.
+API replies are not cached this way.
+
 ## Pairing
 
 `GET /api/v1/session` reports pairing state, `buttonAvailable` and the current

@@ -89,7 +89,7 @@ struct request {
     char method[8];
     char path[256];
     char auth[512];
-    char host[128], origin[256], cookie[512], csrf[80], revision[32];
+    char host[128], origin[256], cookie[512], csrf[80], revision[32], none_match[256];
     int body_truncated;
     char *body;
     size_t body_len;
