@@ -1518,7 +1518,6 @@ async function boot() {
     $('content').setAttribute('aria-busy','false');
   }
 }
-// Check on the hub often while it is unreachable, so the icon recovers soon after it comes back.
 // While the page is in front, look at what the hub says is running every few seconds; a hidden page stops.
 let activityTimer;
 function scheduleActivityPoll() {clearTimeout(activityTimer);if(!document.hidden)activityTimer=setTimeout(pollActivity,ACTIVITY_POLL_MS);}
@@ -1529,7 +1528,8 @@ async function pollActivity() {
   } catch {/* api() has already flagged the connection state; pollSession() keeps retrying */}
   finally {scheduleActivityPoll();}
 }
-function schedulePoll() {clearTimeout(sessionTimer);sessionTimer=setTimeout(pollSession,state.online===false?3000:15000);}
+// Check on the hub often while it is unreachable, so the icon recovers soon after it comes back. A hidden page stops.
+function schedulePoll() {clearTimeout(sessionTimer);if(!document.hidden)sessionTimer=setTimeout(pollSession,state.online===false?3000:15000);}
 async function pollSession() {
   try {
     const session=await api('session');
@@ -1547,9 +1547,9 @@ if(typeof document!=='undefined'&&$('content')) {
   $('notice').addEventListener('click',dismissFloatingNotice);
   schedulePoll();scheduleActivityPoll();
   document.addEventListener('visibilitychange',()=>{clearTimeout(activityTimer);if(!document.hidden)pollActivity();});
-  // Coming back to the app, or the phone's network returning, is the moment to look again.
-  const wake = () => {if(state.online!==true&&!document.hidden){clearTimeout(sessionTimer);pollSession();}};
-  window.addEventListener('online',wake);document.addEventListener('visibilitychange',wake);
+  document.addEventListener('visibilitychange',()=>{clearTimeout(sessionTimer);if(!document.hidden)pollSession();});
+  // The phone's network returning is also a moment to look again.
+  window.addEventListener('online',()=>{if(state.online!==true&&!document.hidden){clearTimeout(sessionTimer);pollSession();}});
   loadSprite();
   boot();
 }

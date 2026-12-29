@@ -796,10 +796,12 @@ async function onboarding() {
   $('content').querySelectorAll('[data-mode]').forEach(button=>button.onclick=async()=>{try{await mutate('setup',{mode:button.dataset.mode});show(button.dataset.mode==='restore'?'settings':'remote');}catch(error){notice(error.message,true);}});
 }
 let sessionTimer;
+// A hidden page stops asking the hub about the session; it asks again as soon as it is visible.
+function schedulePoll(delay=state.session?.role==='pending'||state.session?.buttonPending?1500:15000) {clearTimeout(sessionTimer);if(!document.hidden)sessionTimer=setTimeout(pollSession,delay);}
 async function boot() {
   try {
     const session=await api('session');state.session=session;
-    clearTimeout(sessionTimer);sessionTimer=setTimeout(pollSession,session.role==='pending'||session.buttonPending?1500:15000);
+    schedulePoll();
     if(['unpaired','pending'].includes(session.role)||session.buttonPending) {
       state.config=null;$('navigation').hidden=true;$('title').textContent='Harmony Hub';
       if(session.role==='pending'||session.buttonPending){
@@ -848,6 +850,7 @@ document.addEventListener('click',async event=>{
 });
 window.addEventListener('hashchange',()=>{const view=location.hash.slice(1);if(state.config&&['remote','devices','activities','settings'].includes(view))show(view);});
 $('connection').addEventListener('click',()=>boot());
-async function pollSession(){try{const session=await api('session');if(!state.session||session.role!==state.session.role||session.buttonPending!==state.session.buttonPending){await boot();}else if(owner()&&state.view==='settings')renderMqttStatus(await api('integrations/mqtt'));}catch{if($('mqtt-status'))$('mqtt-status').textContent='MQTT connection status unavailable';}finally{clearTimeout(sessionTimer);sessionTimer=setTimeout(pollSession,state.session?.role==='pending'||state.session?.buttonPending?1500:15000);}}
-sessionTimer=setTimeout(pollSession,1500);
+async function pollSession(){try{const session=await api('session');if(!state.session||session.role!==state.session.role||session.buttonPending!==state.session.buttonPending){await boot();}else if(owner()&&state.view==='settings')renderMqttStatus(await api('integrations/mqtt'));}catch{if($('mqtt-status'))$('mqtt-status').textContent='MQTT connection status unavailable';}finally{schedulePoll();}}
+document.addEventListener('visibilitychange',()=>{clearTimeout(sessionTimer);if(!document.hidden)pollSession();});
+schedulePoll(1500);
 boot();

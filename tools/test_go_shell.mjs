@@ -1763,3 +1763,50 @@ console.log('Software update: file checks, chunked upload, the wait through the 
 }
 console.log('Typing is sent in order and in chunks; the Keyboard button appears only where a device can type');
 console.log('Switching screens clears the previous screen’s handlers');
+
+// Session polling stops while the page is hidden and asks once as soon as it is visible again, in both UIs.
+// Each page is loaded whole, startup included, with a clock the test moves by hand.
+for(const [name,code] of [['go.js',source],['app.js',appSource]]) {
+  const timers=new Map(),listeners=[],requests=[],nodes={},saved=new Map();let clock=0,seq=0,down=false,role='control',held=null;
+  const node=()=>({dataset:{},classList:{add(){},remove(){},toggle(){}},style:{},hidden:false,textContent:'',innerHTML:'',value:'',setAttribute(){},removeAttribute(){},focus(){},addEventListener(){},querySelector:()=>node(),querySelectorAll:()=>[]});
+  const listen=(type,fn)=>listeners.push({type,fn});
+  const document={hidden:false,title:'',body:node(),documentElement:node(),getElementById:id=>nodes[id]||=node(),querySelector:()=>node(),querySelectorAll:()=>[],createElement:node,addEventListener:listen};
+  const page=vm.createContext({document,window:{addEventListener:listen,scrollTo(){}},location:{hash:'',replace(){},assign(){}},history:{replaceState(){},pushState(){},back(){}},navigator:{},
+    localStorage:{getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},
+    setTimeout:(fn,ms)=>{timers.set(++seq,{fn,at:clock+ms});return seq;},clearTimeout:id=>timers.delete(id),setInterval:()=>0,clearInterval(){},
+    fetch:async url=>{const path=String(url).replace('/api/v1/','');requests.push(path);if(held)await held;if(down)throw vm.runInContext("new TypeError('offline')",page);
+      const body=path==='session'?{role,buttonPending:false}:path==='configuration'?{activities:[],setupMode:'keep'}:{devices:[]};
+      return {ok:true,status:200,json:async()=>body,text:async()=>''};},
+    AbortController,URL,URLSearchParams,TextEncoder,structuredClone,atob,btoa});
+  const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
+  const advance=async ms=>{const end=clock+ms;for(;;){const due=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!due)break;timers.delete(due[0]);clock=due[1].at;due[1].fn();await settle();}clock=end;};
+  const fire=async type=>{for(const l of listeners)if(l.type===type)l.fn({type});await settle();};
+  const show=async hidden=>{document.hidden=hidden;await fire('visibilitychange');};
+  const sessions=()=>requests.filter(path=>path==='session').length;
+  vm.runInContext(code,page);await settle();
+  let before=sessions();await advance(60000);assert.ok(sessions()>before,name+': a visible page polls');
+
+  await show(true);before=sessions();await advance(600000);await fire('online');
+  assert.equal(sessions(),before,name+': no session requests while hidden');
+  await show(false);assert.equal(sessions(),before+1,name+': one request right after becoming visible');
+  before=sessions();await advance(15000);assert.equal(sessions(),before+1,name+': then the usual pace, with a single timer');
+
+  // A poll still in flight when the page is hidden must not start the timer again when it finishes.
+  let release;held=new Promise(resolve=>release=resolve);before=sessions();await advance(15000);
+  assert.equal(sessions(),before+1,name+': a poll is in flight');
+  await show(true);held=null;release();await settle();before=sessions();await advance(600000);
+  assert.equal(sessions(),before,name+': a poll that finishes while hidden schedules nothing');
+
+  // The same while the hub is unreachable (the faster retry), or an approval is awaited.
+  await show(false);if(name==='go.js')down=true;else role='pending';
+  await advance(60000);await show(true);before=sessions();await advance(600000);
+  assert.equal(sessions(),before,name+': retries stop while hidden too');
+  down=false;await show(false);assert.equal(sessions(),before+1,name+': and it asks at once on return');
+
+  // Opened in the background: only the first load asks.
+  timers.clear();listeners.length=0;document.hidden=true;role='control';
+  vm.runInContext(code,vm.createContext({...page}));await settle();before=sessions();await advance(600000);
+  assert.equal(sessions(),before,name+': a page opened hidden does not poll');
+  await show(false);assert.equal(sessions(),before+1,name+': it starts when first looked at');
+}
+console.log('Session polling stops while the page is hidden and resumes with one request on return, in both UIs');
