@@ -44,6 +44,7 @@ async function loadSprite() {
 }
 function connection(online) {
   state.online = online;
+  if(!online)dropVolumeQueue();
   const name = online===null ? 'connecting' : online ? 'online' : 'offline', button = $('connection');
   button.dataset.state = name;
   button.setAttribute('aria-label',CONNECTION_LABEL[name]);button.title=CONNECTION_LABEL[name];
@@ -79,7 +80,8 @@ async function api(path, body) {
       const result=await response.json().catch(error=>{
         if(error.name!=='SyntaxError')throw error;
         // The hub turns requests away in plain text when all its workers are taken.
-        connection(true);throw Object.assign(Error(response.status===503?BUSY_MESSAGE:`Request failed (${response.status})`),{status:response.status});
+        if(response.status===503||response.status===413)connection(true);
+        throw Object.assign(Error(response.status===503?BUSY_MESSAGE:`Request failed (${response.status})`),{status:response.status});
       });
       return {response,result};
     };
@@ -388,6 +390,8 @@ async function installRelease({release, manifest}, say) {
   await api('updates/apply',{});
   return waitForHub(manifest.version, say);
 }
+// The Android app lets the screen go off outside remotes; an upload must not be cut short by that.
+function keepScreenOn(busy) {try {window.HarmonyNative?.setKeepScreenOn?.(busy);} catch {/* no native bridge */}}
 function renderUpdate(ctx) {
   if(!owner())return placeholder(ctx,'Only the hub owner can install software updates.');
   ctx.content.innerHTML = `<div class="card-form"><h2>Hub software</h2>
@@ -428,6 +432,7 @@ function renderUpdate(ctx) {
     const version = chosen.manifest.version;
     if(!confirm(`Install version ${version}? The hub will restart, which takes a minute or two.`))return;
     updateBusy = true;node('[data-install-update]').disabled = true;
+    keepScreenOn(true);
     try {
       const done = await installRelease(chosen, say);
       if(done.outcome==='ok') {
@@ -440,7 +445,7 @@ function renderUpdate(ctx) {
       } else say(`The hub reports version ${done.version||'(unknown)'}, not ${version}. ${done.result}`);
       api('updates/status').then(showVersion,()=>{});
     } catch(error) {say(error.message);if(onScreen())notice(error.message,true);}
-    finally {updateBusy = false;if(onScreen()&&chosen)node('[data-install-update]').disabled = false;}
+    finally {keepScreenOn(false);updateBusy = false;if(onScreen()&&chosen)node('[data-install-update]').disabled = false;}
   };
 }
 function renderRoku(ctx) {
@@ -784,6 +789,7 @@ async function tap(button) {
   if(!await ensureOnline())return notice(OFFLINE_NOTICE,true);
   const device=state.devices.find(d=>d.id===button.dataset.device);
   if(!device)return deviceMissing();
+  if(button.volumeKey)return sendVolume({deviceId:device.id,command:button.dataset.command,transport:device.transport||'ir',mode:'tap'});
   try {notice('');const op=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:device.transport,mode:'tap'});const result=await operation(op.id);if(result.state!=='completed')notice('Command cancelled.');}
   catch(error){notice(error.message,true);}
 }
@@ -804,9 +810,9 @@ function holdOutcome(op) {
 function finishHold(hold) {hold.id=null;stopHold(false);}
 function failHold(hold,message) {hold.reported=true;if(!hold.stopped)stopHold(false);notice(message,true);}
 // The hub drops a hold 1.2 s after the last keepalive it handled. A quick hub gets one every 250 ms. While a reply is
-// outstanding the next one goes out after 500 ms, and never more than three wait, so a slow hub keeps the lease
-// without a growing queue. The replies carry the operation's state, so nothing else polls during a hold.
-const KEEPALIVE_MS = 250, KEEPALIVE_SLOW_MS = 500, KEEPALIVE_WAITING = 3, HOLD_LIMIT_MS = 45000;
+// outstanding the next one goes out after 750 ms, and never more than four wait, so a hub that answers up to about
+// 3 s late keeps the lease without a growing queue. The replies carry the operation's state, so nothing else polls during a hold.
+const KEEPALIVE_MS = 250, KEEPALIVE_SLOW_MS = 750, KEEPALIVE_WAITING = 4, HOLD_LIMIT_MS = 45000;
 async function renewHold(hold) {
   const now=Date.now(), id=hold.id;
   if(now-hold.queuedAt>=HOLD_LIMIT_MS)return failHold(hold,'Operation timed out and was cancelled.');
@@ -829,7 +835,8 @@ async function renewHold(hold) {
   }
 }
 function beginHold(button,pointerId=null) {
-  stopHold(false);
+  // A volume key replaced before its tap went out still sends it.
+  stopHold(!!state.hold?.button.volumeKey);
   // A press that finds the hub offline checks once instead of sending; a hold can't wait for that, so press again.
   if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
   const hold={button,pointerId,stopped:false,started:false};state.hold=hold;
@@ -837,7 +844,10 @@ function beginHold(button,pointerId=null) {
   hold.timer=setTimeout(async()=>{
     const device=state.devices.find(d=>d.id===button.dataset.device);
     if(!device){stopHold(false);deviceMissing();return;}
-    if(device.transport!=='ir'){stopHold(true);return;}  // only IR has a held transmission
+    if(device.transport!=='ir'){   // only IR has a held transmission
+      if(button.volumeKey)repeatVolume(hold);else stopHold(true);
+      return;
+    }
     hold.started=true;
     try {
       const queued=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:'ir',mode:'hold'});hold.id=queued.id;
@@ -845,6 +855,18 @@ function beginHold(button,pointerId=null) {
       hold.waiting=0;hold.queuedAt=Date.now();hold.renew=setInterval(()=>renewHold(hold),KEEPALIVE_MS);
     }catch(error){if(state.hold===hold)stopHold(false);notice(error.message,true);}
   },300);
+}
+// A volume key held on a Roku or Bluetooth device sends tap after tap, each only once the one before has finished,
+// so nothing piles up behind a slow hub. A failed send ends it.
+const VOLUME_REPEAT_MS = 400;
+function repeatVolume(hold) {
+  hold.started=true;hold.repeating=true;
+  const since=Date.now();
+  tap(hold.button);
+  hold.renew=setInterval(()=>{
+    if(Date.now()-since>=HOLD_LIMIT_MS)return stopHold(false);
+    if(!volumeSending)tap(hold.button);
+  },VOLUME_REPEAT_MS);
 }
 function bindCommands(root) {
   root.querySelectorAll('[data-command]').forEach(button=>{
@@ -882,11 +904,33 @@ document.addEventListener('error',event=>{
 },true);
 // --- end command sending ---
 
+// Quick volume-key presses wait their turn and are sent one at a time, each once its predecessor has finished.
+// Nothing may reach the hub late: any failure, or the hub going offline, drops everything still waiting, and a
+// press that waited longer than VOLUME_LATE_MS behind a slow one is dropped too. A press is never sent twice.
+const VOLUME_WAITING = 5, VOLUME_LATE_MS = 3000;
+const volumeQueue = [];
+let volumeSending = false;
+function dropVolumeQueue() {volumeQueue.length=0;}
+function endVolume() {dropVolumeQueue();if(state.hold?.repeating)stopHold(false);}
+async function sendVolume(press) {
+  if(volumeQueue.length<VOLUME_WAITING)volumeQueue.push({press,at:Date.now()});
+  if(volumeSending)return;
+  volumeSending=true;
+  try {
+    while(volumeQueue.length) {
+      const {press:next,at}=volumeQueue.shift();
+      if(Date.now()-at>VOLUME_LATE_MS)continue;
+      const op=await api('commands/send',next), result=await operation(op.id);
+      if(result.state!=='completed')endVolume();
+    }
+  } catch(error) {endVolume();notice(error.message,true);}
+  finally {volumeSending=false;}
+}
+
 // Android wrapper hook (MainActivity.onKeyDown): the volume keys act on the
 // running activity. A volume cell on its screen wins (first one whose device
 // and command still exist, as in app.js); the new editor can't place volume,
 // so otherwise fall back to the first start-step device with a volume command.
-let hardwareVolumeBusy = false;
 // A device the owner chose for the activity (Setup > Activities) owns the volume keys and Mute, ahead of everything
 // below. If it was deleted or has lost its volume commands, the choice is ignored and the order below applies.
 const VOLUME_SLOTS = ['volumeup','volumedown','mute'];
@@ -924,15 +968,11 @@ function hardwareTarget(direction) {
 }
 // One tap per call, for app versions that do not report the key's release.
 window.harmonyHardwareVolume = function(direction) {
-  if(!state.config||!state.devices.length||hardwareVolumeBusy)return;
+  if(!state.config||!state.devices.length)return;
   if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
   const target=hardwareTarget(direction);
   if(!target)return;
-  hardwareVolumeBusy=true;
-  api('commands/send',{deviceId:target.device.id,command:target.command,transport:target.device.transport||'ir',mode:'tap'})
-    .then(op=>operation(op.id))
-    .catch(error=>notice(error.message,true))
-    .finally(()=>{hardwareVolumeBusy=false;});
+  sendVolume({deviceId:target.device.id,command:target.command,transport:target.device.transport||'ir',mode:'tap'});
 };
 // The key going down and coming up ('up' or 'down' names which volume key). It behaves like a button on the remote:
 // a quick release is a tap, an IR device is held from 300 ms. Both return whether there is a volume target.
@@ -1570,8 +1610,9 @@ function show() {
 // This UI only handles an established, set-up session; pairing, claiming
 // and first-run setup stay in the original UI at "/".
 const needsFullUi = (session, config) => ['unpaired','pending'].includes(session.role) || session.buttonPending || (session.role==='owner' && config?.setupMode==='unselected');
-let sessionTimer;
+let sessionTimer, booting=0;
 async function boot() {
+  booting++;
   try {
     const session=await api('session');state.session=session;
     if(needsFullUi(session))return location.replace('/');
@@ -1588,6 +1629,7 @@ async function boot() {
     if(state.online!==false)notice(error.message,true);
     $('content').setAttribute('aria-busy','false');
   }
+  finally {booting--;}
 }
 // While the page is in front, look at what the hub says is running every few seconds; a hidden page stops.
 let activityTimer;
@@ -1604,7 +1646,8 @@ function schedulePoll() {clearTimeout(sessionTimer);if(!document.hidden)sessionT
 async function pollSession() {
   try {
     const session=await api('session');
-    if(!state.config||!state.session||session.role!==state.session.role||needsFullUi(session))await boot();
+    // A boot() still loading will set these itself.
+    if(!booting&&(!state.config||!state.session||session.role!==state.session.role||needsFullUi(session)))await boot();
   } catch {/* api() has already flagged the connection state; keep retrying */}
   finally {schedulePoll();}
 }

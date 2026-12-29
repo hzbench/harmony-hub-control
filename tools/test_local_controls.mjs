@@ -151,7 +151,7 @@ for(const [state,expected] of [['completed',stoppedNotice],['cancelled',stoppedN
 t=await held();Object.assign(t.hub,{state:'failed',result:{ok:false,error:'IR send failed'}});t.event('pointerup');await t.flush();
 assert.deepEqual(lastNotice(t),FAILED);assert.equal(cancels(t).length,1);
 // A slow hub: few keepalives wait, and it still handles one within every 1.2 s.
-for(const [latency,most] of [[200,1],[400,1],[700,2],[1000,3],[2000,3]]){
+for(const [latency,most] of [[200,1],[400,1],[700,1],[1000,2],[2000,3],[3000,4]]){
   t=await held({latency});await t.advance(12000);
   assert.ok(t.state.hold,latency+' ms: still held');assert.ok(t.hub.mostWaiting<=most,`${latency} ms: ${t.hub.mostWaiting} waiting`);
   assert.ok(t.hub.renewedAt.length>8);
@@ -234,6 +234,65 @@ vm.runInContext('window.harmonyHardwareVolume("up")',staleContext);
 await flushMicrotasks();
 assert.equal(staleCalls.length,1);assert.equal(staleCalls[0].deviceId,'tv');
 console.log('Hardware volume key skips a screen cell with a deleted device and uses the next matching one');
+// ---- Quick volume-key presses, against each file's real connection(), api() and operation() ----
+const volumePress={'app.js':volumeCode,
+  'go.js':cut(goSource,'const CONTROLS =','\n}\n')+'\n}\nconst activeActivity=()=>state.config.activities[0];\n'+cut(goSource,'const VOLUME_WAITING','function bindKeyboard(')};
+const connectionCode={'app.js':cut(source,'function connection(','async function api('),'go.js':cut(goSource,'function connection(','// Remotes hide')};
+for(const file of ['app.js','go.js']){
+  const start=()=>{
+    let now=0;const posts=[],notices=[],waiting=[],element={dataset:{},setAttribute(){}};
+    const step={send:null,op:{state:'completed'}};
+    const answer=(status,body)=>({ok:status<400,status,json:async()=>structuredClone(body)});
+    const context=vm.createContext({state:{session:{csrf:'t'},online:true,config:{activities:[{id:'watch',steps:[],screen:{cells:[{deviceId:'tv',command:'VolumeUp'},{deviceId:'tv',command:'VolumeDown'}]}}]},
+        devices:[{id:'tv',transport:'ir',commands:[{name:'VolumeUp'},{name:'VolumeDown'}]}]},
+      window:{},$:()=>element,readLocal:()=>'watch',escape:String,icon:()=>'',stopHold(){},sleep:async()=>{},CONNECTION_LABEL:{},OFFLINE_NOTICE:'offline',
+      ensureOnline:async()=>false,parseRoute:()=>({name:'activity',params:['watch']}),location:{hash:''},Date:{now:()=>now},AbortController,setTimeout:()=>0,clearTimeout(){},
+      notice:(text,error)=>notices.push({text,error:!!error}),
+      fetch:async(url,options)=>{
+        if(options.method==='GET')return url.endsWith('/session')?step.session():answer(200,step.op);
+        posts.push(JSON.parse(options.body).command);
+        await new Promise(resolve=>waiting.push(resolve));   // each send stays in flight until the test answers it
+        return step.send?step.send():answer(202,{id:'op-1'});
+      }});
+    vm.runInContext(connectionCode[file]+apiCode[file]+volumePress[file],context);
+    const flush=async()=>{for(let i=0;i<60;i++)await Promise.resolve();};
+    return {posts,notices,step,answer,flush,context,wait:ms=>{now+=ms;},press:direction=>vm.runInContext(`window.harmonyHardwareVolume('${direction}')`,context),
+      next:async()=>{waiting.shift()?.();await flush();},error:(name)=>()=>{throw name==='TypeError'?vm.runInContext("new TypeError('offline')",context):Object.assign(Error('aborted'),{name});}};
+  };
+  // Three quick presses: three commands, in order, one at a time.
+  let v=start();v.press('up');v.press('up');v.press('down');await v.flush();
+  assert.deepEqual(v.posts,['VolumeUp'],file+': one in flight at a time');
+  await v.next();assert.equal(v.posts.length,2);await v.next();await v.next();
+  assert.deepEqual(v.posts,['VolumeUp','VolumeUp','VolumeDown'],file+': three quick presses send three commands');
+  assert.deepEqual(v.notices,[]);
+  // One in flight and five waiting is the most.
+  v=start();for(let i=0;i<20;i++)v.press('up');for(let i=0;i<20;i++){await v.flush();await v.next();}
+  assert.equal(v.posts.length,6,file+': the queue is capped');
+  // Any failure drops what waits, sends nothing again, says so once, and the next press works.
+  for(const [what,fail] of [['network error',v=>v.step.send=v.error('TypeError')],['timeout',v=>v.step.send=v.error('AbortError')],
+      ['busy hub',v=>v.step.send=()=>v.answer(503,{ok:false,error:'busy'})],['signed out',v=>v.step.send=()=>v.answer(401,{ok:false,error:'no'})],
+      ['failed send',v=>v.step.op={state:'failed',result:{error:'IR send failed'}}]]){
+    v=start();fail(v);for(let i=0;i<4;i++)v.press('up');await v.flush();await v.next();await v.next();
+    assert.equal(v.posts.length,1,`${file}: ${what} clears the queue`);
+    assert.equal(v.notices.length,1);assert.equal(v.notices[0].error,true);
+    v.step.send=null;v.step.op={state:'completed'};v.context.state.online=true;
+    v.press('down');await v.flush();await v.next();
+    assert.deepEqual(v.posts,['VolumeUp','VolumeDown'],`${file}: only the new press is sent after a ${what}`);
+  }
+  // A cancelled command is not a success either.
+  v=start();v.step.op={state:'cancelled'};v.press('up');v.press('up');await v.flush();await v.next();await v.next();
+  assert.equal(v.posts.length,1,file+': a cancelled command clears the queue');
+  // Another request finds the hub gone while a press is in flight; that press then succeeds and the hub is back.
+  v=start();v.press('up');v.press('up');v.press('up');await v.flush();
+  v.step.session=v.error('TypeError');await vm.runInContext("api('session').catch(()=>{})",v.context);
+  assert.equal(v.context.state.online,false);v.press('up');
+  await v.next();await v.next();assert.equal(v.context.state.online,true);
+  assert.equal(v.posts.length,1,file+': going offline clears the queue, and presses made offline are not kept');
+  // A press stuck behind a slow one is not sent long after it was made; one made since is.
+  v=start();v.press('up');v.press('up');await v.flush();v.wait(3001);v.press('down');await v.next();await v.next();
+  assert.deepEqual(v.posts,['VolumeUp','VolumeDown'],file+': a press that waited too long is dropped');
+}
+console.log('Quick volume presses are queued in order and capped; errors, going offline and long waits drop them');
 vm.runInContext("state.config.activities=[];state.devices[0].commands=[{name:'Vol_dn'},{name:'Ch_next'},{name:'Ch_prev'}]",remote);
 for(const [slot,command] of [['volumedown','Vol_dn'],['channelup','Ch_next'],['channeldown','Ch_prev']]){
   assert.match(vm.runInContext(`remoteButton('${slot}',activeDevice())`,remote),new RegExp(`data-command="${command}"`));

@@ -50,6 +50,9 @@ console.log('Hash routing parses tabs and drill-ins, decodes params and falls ba
     const plain=await api('x',{}).catch(e=>e);context.fetch=realFetch;
     assert.equal(plain.message,message);assert.equal(plain.status,status);assert.equal(state.online,true);assert.equal(sent,1);
   }
+  // Any other reply that is not JSON (a captive portal, say) does not show the hub as connected.
+  state.online=false;context.fetch=async()=>({ok:true,status:200,json:async()=>vm.runInContext("JSON.parse('<html>')",context)});
+  await assert.rejects(()=>api('x'),{message:'Request failed (200)'});context.fetch=realFetch;assert.equal(state.online,false);
   state.online=null;   // as the page starts, for what follows
 }
 console.log('A timed-out or unreachable hub is reported in words, not the browser\u2019s wording');
@@ -546,13 +549,20 @@ setActivity({id:'a',steps:[{delay:1},{deviceId:'missing'}]});
 assert.deepEqual(J(await press('up')),[]);
 setActivity(null);state.config={activities:[]};assert.deepEqual(J(await press('up')),[]);
 setActivity({id:'a',steps:[{deviceId:'tv'}]});state.online=false;assert.deepEqual(J(await press('up')),[]);state.online=true;
-// Ignored while a previous volume command is still in flight.
+console.log('Hardware volume uses a screen volume cell, else the start-step devices, and skips stale targets');
+// Behaviour of the press queue itself is in test_local_controls.mjs, against both UIs. Here: the real connection() empties it.
 let finishOp;context.operation=()=>new Promise(r=>finishOp=r);
-sent.length=0;context.window.harmonyHardwareVolume('up');context.window.harmonyHardwareVolume('up');await flush();
-assert.equal(sent.length,1);finishOp({state:'completed'});await flush();
+for(const lost of [false,null]){
+  sent.length=0;for(let i=0;i<3;i++)context.window.harmonyHardwareVolume('up');await flush();
+  assert.equal(sent.length,1,'the next press waits for the one in flight');
+  connection(lost);connection(true);finishOp({state:'completed'});await flush();
+  assert.equal(sent.length,1,'presses waiting when the hub went away are not sent after it returns');
+}
 context.operation=async()=>({state:'completed'});
 assert.deepEqual(J(await press('up')),[['tv','VolumeUp']]);
-console.log('Hardware volume uses a screen volume cell, else the start-step devices, skips stale targets and ignores overlapping presses');
+sent.length=0;for(let i=0;i<3;i++)context.window.harmonyHardwareVolume('up');for(let i=0;i<5;i++)await flush();
+assert.deepEqual(sent.map(c=>c.command),['VolumeUp','VolumeUp','VolumeUp']);
+console.log('Quick volume presses are all sent, and going offline drops the ones still waiting');
 
 // ---- Hardware volume keys that hold ----
 {
@@ -608,10 +618,18 @@ console.log('Hardware volume uses a screen volume cell, else the start-step devi
     up('up');await flush();assert.equal(sends().length,1);
   }
 
-  // Only IR has a held transmission: a Bluetooth target gets one tap.
-  reset();state.devices[0].transport='bluetooth';down('up');await fire(300);await fire(250);up('up');await flush();
-  assert.deepEqual(J(sends()),[['tv','VolumeUp','tap']]);assert.equal(sent.filter(c=>c.action==='keepalive').length,0);
-  state.devices[0].transport='ir';
+  // Only IR has a held transmission: a Bluetooth target gets tap after tap until the release.
+  reset();state.devices[0].transport='bluetooth';down('up');await fire(300);await fire(400);await fire(400);up('up');await flush();
+  assert.deepEqual(J(sends()),Array(3).fill(['tv','VolumeUp','tap']));assert.equal(sent.filter(c=>c.action==='keepalive').length,0);
+  assert.equal(timers.size,0);assert.equal(state.hold,null);
+  // A failed send ends the repeating.
+  reset();fail=path=>path==='commands/send';down('up');await fire(300);await fire(400);
+  assert.equal(sends().length,1);assert.equal(state.hold,null);up('up');await flush();assert.equal(sends().length,1);
+  reset();state.devices[0].transport='ir';
+
+  // The other volume key going down does not lose a press that was not sent yet.
+  down('up');down('down');await flush();up('up');up('down');for(let i=0;i<5;i++)await flush();
+  assert.deepEqual(J(sends().map(c=>c[1])),['VolumeUp','VolumeDown']);
 
   // No target: false, and nothing is sent.
   for(const activity of [null,{id:'a',steps:[{deviceId:'missing'}]}]){
