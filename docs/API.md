@@ -120,6 +120,13 @@ The log is kept in RAM and copied to `/data/codex/local/wifi-log.json` only when
 changes: at most five times in a row, then once per ten minutes. If the link flaps
 faster than that and the hub loses power, the newest entries can be missing.
 
+The hub also reconnects Wi-Fi by itself. About every 30 seconds `maintenance.sh` pings the
+default gateway; after five failed checks in a row it runs `wpa_cli reconfigure`, at most
+once per 15 minutes, waiting longer (up to 4 hours) while reconnecting does not help. It never acts on a gateway that has not answered a ping since the hub
+started or its Wi-Fi settings changed (some routers ignore pings), while a Wi-Fi change waits for
+confirmation, or while the recovery access point is on. `/cache/codex-init.log` says which
+gateway is watched and when an outage first led to a reconnect.
+
 ## Compatibility
 
 The old inventory/device-command reads and `/api/ir-send` /
