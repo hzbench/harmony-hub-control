@@ -2657,9 +2657,15 @@ static void http_forget(int i) {
     memmove(&http_waiting[i], &http_waiting[i + 1], (http_waiting_count - i) * sizeof(http_waiting[0]));
 }
 
-static void http_wait(int client) {
+static void http_wait(int client, int listener, int button_fd) {
     if (client >= FD_SETSIZE) { close(client); return; }
-    if (http_waiting_count == HTTP_WAITING) { close(http_waiting[0].fd); http_forget(0); }
+    if (http_waiting_count == HTTP_WAITING) {
+        /* The oldest may have sent its request since select() looked: then it is served, not dropped. */
+        int oldest = http_waiting[0].fd; char first;
+        http_forget(0);
+        if (recv(oldest, &first, 1, MSG_PEEK | MSG_DONTWAIT) > 0) http_start(oldest, listener, button_fd);
+        else close(oldest);
+    }
     http_waiting[http_waiting_count].fd = client;
     http_waiting[http_waiting_count++].deadline = local_milliseconds() + HTTP_STALL_MS;
 }
@@ -2765,6 +2771,6 @@ int main(int argc, char **argv) {
         http_serve_waiting(&ready, fd, button_fd);
         if (!FD_ISSET(fd, &ready)) continue;
         client = accept(fd, NULL, NULL);
-        if (client >= 0) http_wait(client);
+        if (client >= 0) http_wait(client, fd, button_fd);
     }
 }

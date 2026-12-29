@@ -476,6 +476,7 @@ static long local_op_number(const char *name) {
  * The directory's own mtime is no use here: the Lua core rewrites its state files in it all the time. */
 static cJSON *local_next_op(long *settled) {
     DIR *dir; struct dirent *entry; char path[256], text[40]; cJSON *op = NULL;
+    static long stuck = 0; static int tries = 0;
     long sequence = 0, chosen = 0, upto, unread = 0, n; int newest = 0;
     if (read_text(LOCAL_OPS "/sequence", text, sizeof(text)) > 0) sequence = atol(text);
     if (sequence < *settled) *settled = 0; /* unreadable or started again: look at everything */
@@ -483,7 +484,7 @@ static cJSON *local_next_op(long *settled) {
     while ((entry = readdir(dir))) {
         cJSON *item; n = local_op_number(entry->d_name);
         if (n <= *settled || n > sequence || (op && n > chosen)) continue;
-        snprintf(path, sizeof(path), LOCAL_OPS "/%s", entry->d_name); item = lj_read(path, 8192);
+        snprintf(path, sizeof(path), LOCAL_OPS "/%s", entry->d_name); item = lj_read(path, 65536); /* results grow a file */
         if (!item) { if (!unread || n < unread) unread = n; continue; }
         if (n == sequence) newest = 1;
         if (strcmp(lj_str(item, "kind"), "activity") != 0 && strcmp(lj_str(item, "state"), "queued") == 0) {
@@ -492,7 +493,9 @@ static cJSON *local_next_op(long *settled) {
     }
     closedir(dir);
     upto = op ? chosen : newest ? sequence : sequence - 1;
-    if (unread && unread <= upto) upto = unread - 1; /* try that one again */
+    /* Try an unreadable one again, but not for ever: a damaged file would keep every poll scanning. */
+    if (unread != stuck) { stuck = unread; tries = 0; }
+    if (unread && unread <= upto && tries < 20) { tries++; upto = unread - 1; }
     *settled = upto; return op;
 }
 static int local_coordinator(void) {
