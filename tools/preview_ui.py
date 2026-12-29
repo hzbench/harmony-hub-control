@@ -99,6 +99,8 @@ class Preview(BaseHTTPRequestHandler):
         if self.path == "/api/v1/operations" and body.get("action") == "cancel":
             slow["cancelled"] = True
             return self.reply({"ok": True})
+        if self.path == "/api/v1/operations" and body.get("action") == "keepalive":  # a held button stays held
+            return self.reply({"id": body.get("id"), "state": "running"})
         if self.path == "/api/v1/activities/run":
             slow.update(started=time.time(), cancelled=False, request=body)
             return self.reply({"id": "fixture-activity", "state": "running" if slow["seconds"] else "completed"}, 202)

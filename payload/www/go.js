@@ -791,8 +791,42 @@ function stopHold(tapOnRelease=false) {
   const hold=state.hold;if(!hold)return;
   state.hold=null;hold.stopped=true;clearTimeout(hold.timer);clearInterval(hold.renew);
   hold.button.classList.remove('is-held');hold.button.setAttribute('aria-pressed','false');
-  if(hold.id)api('operations',{id:hold.id,action:'cancel'}).catch(()=>{});
+  // The cancel reply carries the operation too, so a send that failed just before the release is still reported.
+  if(hold.id)api('operations',{id:hold.id,action:'cancel'}).then(op=>{if(!hold.reported)holdOutcome(op);},error=>{if(!hold.reported)notice(error.message,true);});
   else if(tapOnRelease&&!hold.started)tap(hold.button);
+}
+// Says how a hold ended, unless the next one is already under way.
+function holdOutcome(op) {
+  if(state.hold)return;
+  if(op.state==='failed')notice(op.result?.error||'The hub could not complete this.',true);
+}
+// The hub ended this hold itself (30 s limit, failed send, lost lease): nothing is left to cancel.
+function finishHold(hold) {hold.id=null;stopHold(false);}
+function failHold(hold,message) {hold.reported=true;if(!hold.stopped)stopHold(false);notice(message,true);}
+// The hub drops a hold 1.2 s after the last keepalive it handled. A quick hub gets one every 250 ms. While a reply is
+// outstanding the next one goes out after 500 ms, and never more than three wait, so a slow hub keeps the lease
+// without a growing queue. The replies carry the operation's state, so nothing else polls during a hold.
+const KEEPALIVE_MS = 250, KEEPALIVE_SLOW_MS = 500, KEEPALIVE_WAITING = 3, HOLD_LIMIT_MS = 45000;
+async function renewHold(hold) {
+  const now=Date.now(), id=hold.id;
+  if(now-hold.queuedAt>=HOLD_LIMIT_MS)return failHold(hold,'Operation timed out and was cancelled.');
+  // Half a tick of slack, so a timer that fires slightly early does not skip a turn.
+  if(hold.waiting>=KEEPALIVE_WAITING||(hold.waiting&&now-hold.renewedAt<KEEPALIVE_SLOW_MS-KEEPALIVE_MS/2))return;
+  hold.waiting++;hold.renewedAt=now;
+  try {
+    const op=await api('operations',{id,action:'keepalive'});
+    if(!hold.stopped&&['failed','cancelled','completed'].includes(op.state)){finishHold(hold);holdOutcome(op);}
+  } catch(error) {
+    if(hold.stopped)return;  // a late reply: the release has been dealt with
+    if(error.status!==409)return failHold(hold,error.message);
+    // The hub refuses to renew an operation that is over, without saying how it ended: read that once.
+    finishHold(hold);
+    try {holdOutcome(await api('operations?id='+encodeURIComponent(id)));}catch(failure){notice(failure.message,true);}
+  } finally {
+    hold.waiting--;
+    // A slow reply may have held the next keepalive back: send that now rather than at the next tick.
+    if(!hold.stopped&&Date.now()-hold.renewedAt>=KEEPALIVE_SLOW_MS)renewHold(hold);
+  }
 }
 function beginHold(button,pointerId=null) {
   stopHold(false);
@@ -808,8 +842,7 @@ function beginHold(button,pointerId=null) {
     try {
       const queued=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:'ir',mode:'hold'});hold.id=queued.id;
       if(hold.stopped){await api('operations',{id:hold.id,action:'cancel'});return;}
-      hold.renew=setInterval(()=>api('operations',{id:hold.id,action:'keepalive'}).catch(error=>{stopHold(false);notice(error.message,true);}),250);
-      await operation(hold.id);if(state.hold===hold)stopHold(false);
+      hold.waiting=0;hold.queuedAt=Date.now();hold.renew=setInterval(()=>renewHold(hold),KEEPALIVE_MS);
     }catch(error){if(state.hold===hold)stopHold(false);notice(error.message,true);}
   },300);
 }
