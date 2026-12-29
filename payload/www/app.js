@@ -9,7 +9,7 @@ const writeLocal = (key, value) => {try{localStorage.setItem(key,value);}catch{}
 document.documentElement.dataset.theme = readLocal('harmony-theme','system');
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 function notice(message, error=false) { $('notice').textContent=message; $('notice').hidden=!message; $('notice').dataset.error=String(error); }
-function connection(online) {state.online=online;$('connection').textContent=online?'Connected':'Disconnected';$('connection').dataset.state=online?'online':'offline';if(!online)stopHold(false,true);}
+function connection(online) {state.online=online;$('connection').textContent=online?'Connected':'Disconnected';$('connection').dataset.state=online?'online':'offline';if(!online){stopHold(false,true);dropVolumeQueue();}}
 async function api(path, body) {
   const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),path==='commands/learn'?25000:12000);
   try {
@@ -26,7 +26,7 @@ async function api(path, body) {
     // A GET only reads, so it gets one more try after a network error. A POST is never sent again: the hub may have acted on it.
     const {response,result}=await attempt().catch(error=>{if(body||!(error instanceof TypeError))throw error;return attempt();});
     connection(true);
-    if(!response.ok || result.ok===false) {if(response.status===401){state.session=null;stopHold(false,true);}throw Object.assign(Error(result.error||`Request failed (${response.status})`),{status:response.status});}
+    if(!response.ok || result.ok===false) {if(response.status===401){state.session=null;stopHold(false,true);dropVolumeQueue();}throw Object.assign(Error(result.error||`Request failed (${response.status})`),{status:response.status});}
     return result;
   } catch(error) {if(error.name==='AbortError'||error instanceof TypeError)connection(false);throw error;}
   finally {clearTimeout(timeout);}
@@ -163,14 +163,34 @@ async function tap(button) {
   try {notice('Sending...');const op=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:device.transport,mode:'tap'});const result=await operation(op.id);notice(result.state==='completed'?'Sent to the hub.':'Command cancelled.');}
   catch(error){notice(error.message,true);}
 }
+// Quick volume-key presses wait their turn and are sent one at a time, each once its predecessor has finished.
+// Nothing may reach the hub late: any failure, or the hub going offline, drops everything still waiting, and a
+// press that waited longer than VOLUME_LATE_MS behind a slow one is dropped too. A press is never sent twice.
+const VOLUME_WAITING = 5, VOLUME_LATE_MS = 3000;
+const volumeQueue = [];
+let volumeSending = false;
+function dropVolumeQueue() {volumeQueue.length=0;}
+async function sendVolume(press) {
+  if(volumeQueue.length<VOLUME_WAITING)volumeQueue.push({press,at:Date.now()});
+  if(volumeSending)return;
+  volumeSending=true;
+  try {
+    while(volumeQueue.length) {
+      const {press:next,at}=volumeQueue.shift();
+      if(Date.now()-at>VOLUME_LATE_MS)continue;
+      const op=await api('commands/send',next), result=await operation(op.id);
+      if(result.state!=='completed')dropVolumeQueue();
+    }
+  } catch(error) {dropVolumeQueue();notice(error.message,true);}
+  finally {volumeSending=false;}
+}
 // Hardware volume-key support for the Android WebView wrapper (foreground
 // only - see that app's MainActivity.onKeyDown). Resolves the current
 // device/activity's volumeup/volumedown slot the same way remoteButton()
-// does (via the shared resolveSlotCommand), then sends through the same
-// path tap() uses.
-let hardwareVolumeBusy = false;
+// does (via the shared resolveSlotCommand), then sends through
+// sendVolume() above.
 window.harmonyHardwareVolume = function(direction) {
-  if (!state.online || !state.config || !state.devices.length || hardwareVolumeBusy) return;
+  if (!state.online || !state.config || !state.devices.length) return;
   const slot = direction === 'up' ? 'volumeup' : 'volumedown';
   const [key,,,aliases] = controls.find(c => c[0] === slot);
   const activity = activeActivity();
@@ -200,11 +220,7 @@ window.harmonyHardwareVolume = function(direction) {
     deviceId = device.id; command = resolved.name;
   }
   const device = state.devices.find(d => d.id === deviceId);
-  hardwareVolumeBusy = true;
-  api('commands/send', {deviceId, command, transport: device?.transport || 'ir', mode: 'tap'})
-    .then(op => operation(op.id))
-    .catch(error => notice(error.message, true))
-    .finally(() => { hardwareVolumeBusy = false; });
+  sendVolume({deviceId, command, transport: device?.transport || 'ir', mode: 'tap'});
 };
 // `lost`: api() found the hub gone (or this browser signed out) while the button was still down.
 function stopHold(tapOnRelease=false,lost=false) {

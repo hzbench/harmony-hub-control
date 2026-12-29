@@ -44,6 +44,7 @@ async function loadSprite() {
 }
 function connection(online) {
   state.online = online;
+  if(!online)dropVolumeQueue();
   const name = online===null ? 'connecting' : online ? 'online' : 'offline', button = $('connection');
   button.dataset.state = name;
   button.setAttribute('aria-label',CONNECTION_LABEL[name]);button.title=CONNECTION_LABEL[name];
@@ -882,11 +883,32 @@ document.addEventListener('error',event=>{
 },true);
 // --- end command sending ---
 
+// Quick volume-key presses wait their turn and are sent one at a time, each once its predecessor has finished.
+// Nothing may reach the hub late: any failure, or the hub going offline, drops everything still waiting, and a
+// press that waited longer than VOLUME_LATE_MS behind a slow one is dropped too. A press is never sent twice.
+const VOLUME_WAITING = 5, VOLUME_LATE_MS = 3000;
+const volumeQueue = [];
+let volumeSending = false;
+function dropVolumeQueue() {volumeQueue.length=0;}
+async function sendVolume(press) {
+  if(volumeQueue.length<VOLUME_WAITING)volumeQueue.push({press,at:Date.now()});
+  if(volumeSending)return;
+  volumeSending=true;
+  try {
+    while(volumeQueue.length) {
+      const {press:next,at}=volumeQueue.shift();
+      if(Date.now()-at>VOLUME_LATE_MS)continue;
+      const op=await api('commands/send',next), result=await operation(op.id);
+      if(result.state!=='completed')dropVolumeQueue();
+    }
+  } catch(error) {dropVolumeQueue();notice(error.message,true);}
+  finally {volumeSending=false;}
+}
+
 // Android wrapper hook (MainActivity.onKeyDown): the volume keys act on the
 // running activity. A volume cell on its screen wins (first one whose device
 // and command still exist, as in app.js); the new editor can't place volume,
 // so otherwise fall back to the first start-step device with a volume command.
-let hardwareVolumeBusy = false;
 // A device the owner chose for the activity (Setup > Activities) owns the volume keys and Mute, ahead of everything
 // below. If it was deleted or has lost its volume commands, the choice is ignored and the order below applies.
 const VOLUME_SLOTS = ['volumeup','volumedown','mute'];
@@ -914,7 +936,7 @@ function volumeTarget(activity, slot) {
   return null;
 }
 window.harmonyHardwareVolume = function(direction) {
-  if(!state.config||!state.devices.length||hardwareVolumeBusy)return;
+  if(!state.config||!state.devices.length)return;
   if(!state.online){ensureOnline().then(ok=>notice(ok?'Reconnected. Press again.':OFFLINE_NOTICE,!ok));return;}
   const slot=direction==='up'?'volumeup':'volumedown', route=parseRoute(location.hash);
   // On a device remote the keys drive that device, if it has a volume command;
@@ -922,11 +944,7 @@ window.harmonyHardwareVolume = function(direction) {
   const device=route.name==='device'&&state.devices.find(d=>d.id===route.params[0]);
   const target=(device&&volumeTarget({steps:[{deviceId:device.id}]},slot))||(activeActivity()&&volumeTarget(activeActivity(),slot));
   if(!target)return;
-  hardwareVolumeBusy=true;
-  api('commands/send',{deviceId:target.device.id,command:target.command,transport:target.device.transport||'ir',mode:'tap'})
-    .then(op=>operation(op.id))
-    .catch(error=>notice(error.message,true))
-    .finally(()=>{hardwareVolumeBusy=false;});
+  sendVolume({deviceId:target.device.id,command:target.command,transport:target.device.transport||'ir',mode:'tap'});
 };
 
 function bindKeyboard(ctx) {

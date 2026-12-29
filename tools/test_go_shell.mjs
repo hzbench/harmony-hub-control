@@ -546,13 +546,20 @@ setActivity({id:'a',steps:[{delay:1},{deviceId:'missing'}]});
 assert.deepEqual(J(await press('up')),[]);
 setActivity(null);state.config={activities:[]};assert.deepEqual(J(await press('up')),[]);
 setActivity({id:'a',steps:[{deviceId:'tv'}]});state.online=false;assert.deepEqual(J(await press('up')),[]);state.online=true;
-// Ignored while a previous volume command is still in flight.
+console.log('Hardware volume uses a screen volume cell, else the start-step devices, and skips stale targets');
+// Behaviour of the press queue itself is in test_local_controls.mjs, against both UIs. Here: the real connection() empties it.
 let finishOp;context.operation=()=>new Promise(r=>finishOp=r);
-sent.length=0;context.window.harmonyHardwareVolume('up');context.window.harmonyHardwareVolume('up');await flush();
-assert.equal(sent.length,1);finishOp({state:'completed'});await flush();
+for(const lost of [false,null]){
+  sent.length=0;for(let i=0;i<3;i++)context.window.harmonyHardwareVolume('up');await flush();
+  assert.equal(sent.length,1,'the next press waits for the one in flight');
+  connection(lost);connection(true);finishOp({state:'completed'});await flush();
+  assert.equal(sent.length,1,'presses waiting when the hub went away are not sent after it returns');
+}
 context.operation=async()=>({state:'completed'});
 assert.deepEqual(J(await press('up')),[['tv','VolumeUp']]);
-console.log('Hardware volume uses a screen volume cell, else the start-step devices, skips stale targets and ignores overlapping presses');
+sent.length=0;for(let i=0;i<3;i++)context.window.harmonyHardwareVolume('up');for(let i=0;i<5;i++)await flush();
+assert.deepEqual(sent.map(c=>c.command),['VolumeUp','VolumeUp','VolumeUp']);
+console.log('Quick volume presses are all sent, and going offline drops the ones still waiting');
 // Regression: an empty reserved notice has no height unless the rule gives it one,
 // which let "Sent to the hub." push the whole remote down under the user's finger.
 assert.match(css,/body\[data-reserve-notice=true\] #notice\{min-height:\d+px\}/);
