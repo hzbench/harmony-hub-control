@@ -12,6 +12,7 @@ def wifi_watchdog(base):
     base.mkdir()
     local, net, tools, calls, plan = base / "local", base / "net", base / "tools", base / "calls", base / "plan"
     answers, race, pid, uptime, route = base / "answers", base / "race", base / "ap.pid", base / "uptime", base / "route"
+    conf = base / "wpa.conf"
     for path in (local, net, tools): path.mkdir()
     pending = local / "wifi.pending"
 
@@ -33,7 +34,7 @@ eval "$step"
     for old, new in (("PATH=/data/codex/bin:", f"PATH={tools}:"), ("/data/codex/bin/", f"{tools}/"), ("/data/codex/local", str(local)),
                      ("/tmp/harmony-maintenance", str(base / "maintenance")), ("/cache/", f"{base}/"), ("/sys/class/net", str(net)),
                      ("/var/run/codex-recovery-ap.pid", str(pid)), ("/proc/net/route", str(route)), ("/proc/uptime", str(uptime)),
-                     ("sleep 30", "next-round || exit 0")):
+                     ("/etc/wpa_supplicant.conf", str(conf)), ("sleep 30", "next-round || exit 0")):
         assert old in script, old
         script = script.replace(old, new)
     (base / "maintenance.sh").write_text(script)
@@ -46,6 +47,7 @@ eval "$step"
         for name in ("ath0", "ath1"):
             if (net / name).exists(): (net / name).rmdir()
         (net / "ath0").mkdir(); (base / "round").write_text("0"); uptime.write_text(f"{start}.25 1.00\n")
+        conf.write_text("network one\n")
         route.write_text(header + "eth1\t00000000\t0A000001\t0003\n" + lan + "ath0\t00000000\tC0A80701\t0003\t0\t0\t0\t00000000\n")
         plan.write_text("".join(step + "\n" for step in steps))
         if answering: answers.touch()
@@ -65,15 +67,18 @@ eval "$step"
     reconnected, log = play(silent, *[same] * 6)
     assert reconnected == [5] and log.count("reconnecting") == 1, (reconnected, log)
     assert play(f"{silent}; : > '{route}'", *[same] * 6)[0] == [5]
-    # A long outage: at most one reconnect per 15 minutes (30 rounds), and one log line in all.
-    reconnected, log = play(silent, *[same] * 69)
-    assert reconnected == [5, 35, 65] and log.count("reconnecting") == 1, (reconnected, log)
+    # A long outage: 15 minutes (30 rounds) to the second reconnect, then twice as long, and one log line in all.
+    reconnected, log = play(silent, *[same] * 129)
+    assert reconnected == [5, 35, 95] and log.count("reconnecting") == 1, (reconnected, log)
     # The limit also holds between two outages, and is counted from boot, not from the first miss.
     reconnected, log = play(silent, *[same] * 4, back, silent, *[same] * 33)
     assert reconnected == [5, 35] and log.count("reconnecting") == 2, (reconnected, log)
     # A gateway that never answered, before or after a change of network, is not an outage.
     assert play(*[same] * 10, answering=False)[0] == []
     assert play(f"{silent}; sed -i s/C0A80701/C0A80801/ '{route}'", *[same] * 10)[0] == []
+    # Changed Wi-Fi settings behind the same gateway address: that gateway has to answer before it is watched again.
+    assert play(f"{silent}; echo 'network two' > '{conf}'", *[same] * 10)[0] == []
+    assert play(f"echo 'network two' > '{conf}'", silent, *[same] * 6)[0] == [6]
     # Nothing during a pending trial, and the count starts over when it ends.
     trial, ended = f"{silent}; echo 1 > '{pending}'", f"rm -f '{pending}'"
     assert play(trial, *[same] * 20)[0] == []
