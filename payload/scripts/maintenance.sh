@@ -22,6 +22,9 @@ case "$1" in
       kill -0 "$previous" 2>/dev/null && exit 0
     fi
     echo $$ >/tmp/harmony-maintenance.pid
+    # Programs older than --wifi-log would take it for a port number and start a second web server.
+    wifi_log=0
+    tr '\000' '\n' </data/codex/bin/codex_webui | grep -q -e '--wifi-log' && wifi_log=1
     while true; do
       /data/codex/bin/codex_webui --trim-logs
       if ! ps | grep '[c]odex_webui --coordinator' >/dev/null 2>&1; then
@@ -29,6 +32,9 @@ case "$1" in
       fi
       if ! ps | grep '[c]odex_webui 8080' >/dev/null 2>&1; then
         /data/codex/bin/codex_webui 8080 >>/cache/codex-init.log 2>&1 &
+      fi
+      if [ "$wifi_log" = 1 ] && ! ps | grep '[c]odex_webui --wifi-log' >/dev/null 2>&1; then
+        /data/codex/bin/codex_webui --wifi-log >/dev/null 2>&1 &
       fi
       sleep 30
     done

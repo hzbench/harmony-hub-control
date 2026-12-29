@@ -36,6 +36,20 @@ def network_devices():
             for d in configuration.get("networkDevices", [])]
 
 
+def network_status():
+    """A hub that dropped off Wi-Fi a few times, in the shape GET network/status reports it."""
+    now = int(time.time())
+    return {"ok": True, "available": True, "ssid": "Fixture Wi-Fi", "state": "COMPLETED", "ip": "192.0.2.10",
+            "signalDbm": -71, "quality": 39, "reconnects": 3, "reconnectsSince": now - 9 * 86400, "events": [
+                {"event": "start", "time": 0, "uptime": 21}, {"event": "up", "time": now - 90000, "uptime": 24},
+                {"event": "down", "time": now - 50000, "uptime": 40024, "reason": 4, "signalDbm": -83},
+                {"event": "up", "time": now - 49958, "uptime": 40066, "seconds": 42},
+                {"event": "down", "time": now - 9000, "uptime": 81024, "reason": 3, "local": True, "signalDbm": -70},
+                {"event": "up", "time": now - 8988, "uptime": 81036, "seconds": 12},
+                {"event": "down", "time": now - 700, "uptime": 89324, "signalDbm": -72},
+                {"event": "up", "time": now - 632, "uptime": 89392, "seconds": 68}]}
+
+
 installed = {"version": "0.1.0", "result": ""}
 
 
@@ -59,6 +73,7 @@ class Preview(BaseHTTPRequestHandler):
                      "/api/v1/session": {"role": session_role["role"], "id": "fixture", "csrf": "fixture", "buttonAvailable": True},
                      "/api/v1/configuration": configuration, "/api/v1/devices": {"devices": devices},
                      "/api/v1/bluetooth/devices": {"devices": []}, "/api/v1/network/devices": {"devices": network_devices()},
+                     "/api/v1/network/status": network_status(),
                      "/api/v1/operations": {"state": "completed", "result": {"ok": True, "reply": "Fixture Roku", "apps": FIXTURE_APPS}}}
         if path == "/api/v1/operations" and slow["seconds"] and "fixture-activity" in self.path:
             elapsed = time.time() - slow["started"]
