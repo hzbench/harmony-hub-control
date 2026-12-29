@@ -172,6 +172,11 @@ static int local_read_header(struct request *r, char *p, char *end) {
         {"X-Harmony-Revision:", r->revision, sizeof(r->revision)}};
     size_t i;
     if (strncasecmp(p, "Transfer-Encoding:", 18) == 0) return -1;
+    if (strncasecmp(p, "If-None-Match:", 14) == 0) {
+        /* Only saves a download: one that is too long is ignored, and the file is sent in full. */
+        if ((size_t)(end - p - 14) < sizeof(r->none_match)) { memcpy(r->none_match, p + 14, end - p - 14); r->none_match[end - p - 14] = 0; }
+        return 0;
+    }
     for (i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
         size_t n = strlen(fields[i].name);
         if (strncasecmp(p, fields[i].name, n) == 0) {
@@ -457,8 +462,44 @@ static void local_op_state(cJSON *op, const char *state, const cJSON *result) {
     local_op_path(lj_str(op, "id"), path, ".json"); lj_write(path, op);
 }
 static void local_cancel(const cJSON *op);
+/* The number an operation file starts with, or 0 for any other file, including an operation still being written. */
+static long local_op_number(const char *name) {
+    size_t i, n = strlen(name);
+    if (n < 16 || n >= 110 || strcmp(name + n - 5, ".json") || name[10] != '_') return 0;
+    for (i = 0; i < 10; i++) if (name[i] < '0' || name[i] > '9') return 0;
+    return atol(name);
+}
+/* Oldest queued command, or NULL. *settled: every operation up to this number has been taken or was not for us.
+ * local_enqueue writes the sequence before the operation, under the lock, so while the sequence equals *settled
+ * nothing can be waiting and one small read is the whole idle cost. When the sequence is N, every operation below N
+ * is already on disk; only N itself may still be on its way, so N is settled only once its file has been seen.
+ * The directory's own mtime is no use here: the Lua core rewrites its state files in it all the time. */
+static cJSON *local_next_op(long *settled) {
+    DIR *dir; struct dirent *entry; char path[256], text[40]; cJSON *op = NULL;
+    static long stuck = 0; static int tries = 0;
+    long sequence = 0, chosen = 0, upto, unread = 0, n; int newest = 0;
+    if (read_text(LOCAL_OPS "/sequence", text, sizeof(text)) > 0) sequence = atol(text);
+    if (sequence < *settled) *settled = 0; /* unreadable or started again: look at everything */
+    if (sequence == *settled || !(dir = opendir(LOCAL_OPS))) return NULL;
+    while ((entry = readdir(dir))) {
+        cJSON *item; n = local_op_number(entry->d_name);
+        if (n <= *settled || n > sequence || (op && n > chosen)) continue;
+        snprintf(path, sizeof(path), LOCAL_OPS "/%s", entry->d_name); item = lj_read(path, 65536); /* results grow a file */
+        if (!item) { if (!unread || n < unread) unread = n; continue; }
+        if (n == sequence) newest = 1;
+        if (strcmp(lj_str(item, "kind"), "activity") != 0 && strcmp(lj_str(item, "state"), "queued") == 0) {
+            cJSON_Delete(op); op = item; chosen = n;
+        } else cJSON_Delete(item);
+    }
+    closedir(dir);
+    upto = op ? chosen : newest ? sequence : sequence - 1;
+    /* Try an unreadable one again, but not for ever: a damaged file would keep every poll scanning. */
+    if (unread != stuck) { stuck = unread; tries = 0; }
+    if (unread && unread <= upto && tries < 20) { tries++; upto = unread - 1; }
+    *settled = upto; return op;
+}
 static int local_coordinator(void) {
-    int singleton; signal(SIGPIPE, SIG_IGN);
+    int singleton; long settled = 0; signal(SIGPIPE, SIG_IGN);
     mkdir(LOCAL_OPS, 0700); singleton = open(LOCAL_OPS "/coordinator.lock", O_CREAT | O_RDWR, 0600);
     if (singleton < 0 || flock(singleton, LOCK_EX | LOCK_NB) != 0) return 1;
     {
@@ -476,19 +517,7 @@ static int local_coordinator(void) {
         }
     }
     while (1) {
-        DIR *dir = opendir(LOCAL_OPS); struct dirent *entry;
-        char chosen[128] = "", path[256]; cJSON *op = NULL, *body, *result = NULL;
-        if (dir) {
-            while ((entry = readdir(dir))) if (strstr(entry->d_name, ".json") && strlen(entry->d_name) < 110) {
-                cJSON *item; snprintf(path, sizeof(path), LOCAL_OPS "/%s", entry->d_name); item = lj_read(path, 8192);
-                if (item && strcmp(lj_str(item, "kind"), "activity") != 0 && strcmp(lj_str(item, "state"), "queued") == 0 &&
-                    (!chosen[0] || strcmp(entry->d_name, chosen) < 0)) snprintf(chosen, sizeof(chosen), "%s", entry->d_name);
-                cJSON_Delete(item);
-            }
-            closedir(dir);
-        }
-        if (!chosen[0]) { usleep(50000); continue; }
-        snprintf(path, sizeof(path), LOCAL_OPS "/%s", chosen); op = lj_read(path, 8192);
+        char path[256]; cJSON *op = local_next_op(&settled), *body, *result = NULL;
         if (!op) { usleep(50000); continue; }
         body = lj_get(op, "request"); local_op_path(lj_str(op, "id"), path, ".cancel");
         if (access(path, F_OK) == 0 || !local_ctl_active(lj_str(op, "controllerId"))) {
@@ -817,8 +846,13 @@ static void local_backup(int fd, int sensitive) {
     }
     close(lock); lj_reply(fd, "200 OK", out); cJSON_Delete(out);
 }
+/* If-None-Match is "*" or a list of quoted tags, each perhaps with W/ in front. etag includes its quotes, so only a whole tag matches. */
+static int local_etag_matches(const char *list, const char *etag) {
+    list += strspn(list, " \t");
+    return (*list == '*' && !list[1 + strspn(list + 1, " \t")]) || strstr(list, etag) != NULL;
+}
 static int local_asset(int fd, const struct request *r) {
-    const char *name = NULL, *type = NULL; char path[256], header[768]; char *raw; size_t n;
+    const char *name = NULL, *type = NULL; char path[256], header[1024], type_length[96] = "", etag[35]; unsigned char hash[16]; char *raw; size_t n, i; int same;
     if (strcmp(r->method, "GET")) return 0;
     if (!strcmp(r->path, "/") || !strcmp(r->path, "/index.html")) { name = "index.html"; type = "text/html; charset=utf-8"; }
     else if (!strcmp(r->path, "/app.js")) { name = "app.js"; type = "text/javascript"; }
@@ -832,8 +866,14 @@ static int local_asset(int fd, const struct request *r) {
     if (!local_origin(fd, r)) { local_error(fd, "403 Forbidden", "Invalid Host or origin."); return 1; }
     snprintf(path, sizeof(path), LOCAL_WWW "/%s", name); raw = read_file_alloc(path, MAX_REQUEST_BODY, &n);
     if (!raw) { local_error(fd, "503 Service Unavailable", "Local UI assets are missing; reinstall through SSH."); return 1; }
-    snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lu\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n", type, (unsigned long)n);
-    send_all(fd, header, strlen(header)); send_all(fd, raw, n); free(raw); return 1;
+    /* The tag is a hash of the content: the hub's clock, and so a file's date, cannot be trusted. */
+    crypto_blake2b(hash, sizeof(hash), (const unsigned char *)raw, n);
+    etag[0] = '"'; for (i = 0; i < sizeof(hash); i++) sprintf(etag + 1 + i * 2, "%02x", hash[i]); strcpy(etag + 33, "\"");
+    same = local_etag_matches(r->none_match, etag);
+    if (!same) snprintf(type_length, sizeof(type_length), "Content-Type: %s\r\nContent-Length: %lu\r\n", type, (unsigned long)n);
+    snprintf(header, sizeof(header), "HTTP/1.1 %s\r\n%sETag: %s\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n", same ? "304 Not Modified" : "200 OK", type_length, etag);
+    send_all(fd, header, strlen(header)); if (!same) send_all(fd, raw, n);
+    free(raw); return 1;
 }
 static void local_operations(int fd, const struct request *r, cJSON *body, const struct local_controller *ctl) {
     char id[96], path[256]; cJSON *op;

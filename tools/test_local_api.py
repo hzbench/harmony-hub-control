@@ -7,6 +7,7 @@ import threading
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import struct
@@ -241,6 +242,163 @@ def check_wifi_log(binary, base, local, ops, network_status):
     print("Wi-Fi log: drops with reason and signal, reconnect count across restarts, no write per poll, 40 events and few flash writes under flapping passed")
 
 
+def check_connections(server, port, request, press, wait_role, local, www):
+    """Idle, slow and too many connections. Nothing may be acted on later than it was sent."""
+    host = f"Host: 127.0.0.1:{port}\r\n"
+    get = f"GET /api/v1/session HTTP/1.1\r\n{host}\r\n".encode()
+    partial = f"POST /api/v1/setup HTTP/1.1\r\n{host}Content-Length: 1000\r\n\r\n{{".encode()
+    pair_body = json.dumps({"name": "Too late", "button": True}).encode()
+    pair = f"POST /api/v1/controllers/request HTTP/1.1\r\n{host}Content-Length: {len(pair_body)}\r\n\r\n".encode() + pair_body
+    opened = []
+
+    def connect():
+        sock = socket.create_connection(("127.0.0.1", port), timeout=30); opened.append(sock); return sock
+
+    def close_all():
+        while opened: opened.pop().close()
+
+    def workers():
+        return len(subprocess.run(["pgrep", "-P", str(server.pid)], stdout=subprocess.PIPE).stdout.split())
+
+    def wait_workers(count, timeout=20):
+        deadline = time.time() + timeout
+        while workers() != count:
+            assert time.time() < deadline, f"{workers()} workers, expected {count}"
+            time.sleep(.01)
+
+    def read_all(sock):
+        data = b""
+        try:
+            while True:
+                part = sock.recv(65536)
+                if not part: return data
+                data += part
+        except ConnectionResetError: return data
+
+    def assert_busy(reply):
+        head, _, body = reply.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 503 ") and b"Content-Type: application/json" in head, reply
+        assert json.loads(body) == {"ok": False, "error": "The hub is busy. Try again."}, reply
+
+    try:
+        wait_workers(0)
+        # Idle connections, also more than the hub keeps, take no worker and do not stop a request or the Pair button.
+        for idle in (12, 40):
+            for _ in range(idle): connect()
+            for _ in range(5): assert request("session")[0] == 200, idle
+            assert workers() == 0, "an idle connection must not cost a process"
+            status, _, cookie = request("controllers/request", {"name": f"Idle {idle}", "button": True})
+            assert status == 200; press(); assert wait_role(cookie, "owner") == "owner"
+            if idle == 12:   # an idle connection is still good when it is used at last
+                opened[0].sendall(get); assert read_all(opened[0]).startswith(b"HTTP/1.1 200 ")
+            close_all()
+        # An idle connection is closed in the end, without an answer.
+        started = time.time(); assert read_all(connect()) == b""; assert 2 < time.time() - started < 15
+        close_all()
+
+        # One byte at a time: cut off, in the headers and in the body, and never acted on.
+        def trickle(first, rest, result):
+            sock = connect(); sock.sendall(first); started = time.time()
+            try:
+                for byte in rest:
+                    sock.sendall(bytes([byte])); time.sleep(.1)
+                    if time.time() - started > 25: break
+            except OSError: pass
+            result.append((time.time() - started, read_all(sock)))
+        before = (local / "controllers.json").read_bytes()
+        results = {"headers": [], "body": []}
+        slow_body = b" " * 990 + pair_body
+        head = f"POST /api/v1/controllers/request HTTP/1.1\r\n{host}Content-Length: {len(slow_body)}\r\n\r\n".encode()
+        threads = [threading.Thread(target=trickle, args=(b"G", get[1:-4] + b"\r\nX-Slow: " + b"x" * 990, results["headers"])),
+                   threading.Thread(target=trickle, args=(head, slow_body, results["body"]))]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        for part, low, high in (("headers", 2, 15), ("body", 5, 20)):
+            took, reply = results[part][0]
+            assert low < took < high and reply == b"", (part, took, reply)
+        assert (local / "controllers.json").read_bytes() == before
+        close_all(); wait_workers(0)
+
+        # A client that never reads its reply does not keep a worker.
+        (www / "profiles.js").write_bytes(b"/" * (500 * 1024))
+        deaf = socket.socket(); opened.append(deaf); deaf.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        deaf.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 536)  # keeps the hub's send buffer smaller than the reply
+        deaf.connect(("127.0.0.1", port))
+        deaf.sendall(f"GET /profiles.js HTTP/1.1\r\n{host}\r\n".encode())
+        started = time.time(); wait_workers(1); wait_workers(0); assert 1 < time.time() - started < 15, "the reply must have been stuck, then given up"
+        close_all()
+
+        # All workers taken: the answer is JSON, and comes after the request was read.
+        for _ in range(8): connect().sendall(partial)
+        wait_workers(8)
+        late = connect(); late.sendall(pair[:-1])
+        late.settimeout(.3)
+        try: early = late.recv(1)
+        except socket.timeout: early = None
+        assert early is None, "answered before the request was read"
+        late.settimeout(30); late.sendall(pair[-1:]); assert_busy(read_all(late))
+        status, result, _ = request("controllers/request", {"name": "Too late", "button": True})
+        assert (status, result) == (503, {"ok": False, "error": "The hub is busy. Try again."})
+        close_all(); wait_workers(0)
+
+        # The places for refusing taken as well: refused at once. The POST must not wait for a worker to be free,
+        # whether its client is still there or has hung up.
+        for _ in range(8): connect().sendall(partial)
+        wait_workers(8)
+        for _ in range(4): connect().sendall(partial)
+        wait_workers(12)
+        gone = connect(); gone.sendall(pair); gone.close()
+        late = connect(); started = time.time(); late.sendall(pair); assert_busy(read_all(late)); took = time.time() - started
+        assert workers() == 12 and took < 2, (workers(), took)
+        close_all(); wait_workers(0)
+        assert request("session")[0] == 200
+        time.sleep(1)
+        assert (local / "controllers.json").read_bytes() == before, "a refused POST was acted on later"
+    finally:
+        close_all()
+    print("Connections: 12 and 40 idle sockets, slow senders, a client that does not read, JSON busy answers and no late POST passed")
+
+
+def check_asset_cache(port, www):
+    """A page the browser already has is not sent again; a changed one is."""
+    def get(route, tag=None, host=f"127.0.0.1:{port}"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", route, headers=dict({"Host": host}, **({} if tag is None else {"If-None-Match": tag})))
+        response = conn.getresponse(); body = response.read(); conn.close()
+        return response.status, dict(response.getheaders()), body
+
+    files = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css", "/icons.svg": "icons.svg", "/profiles.js": "profiles.js",
+             "/go": "go.html", "/go/go.js": "go.js", "/go/go.css": "go.css"}
+    kept = {name: (www / name).read_bytes() if (www / name).exists() else None for name in files.values()}
+    try:
+        for route, name in files.items():
+            old, new = b"old " + name.encode(), b"new " + name.encode()
+            (www / name).write_bytes(old); stat = (www / name).stat()
+            status, full, body = get(route)
+            tag = full["ETag"]
+            assert status == 200 and body == old and re.fullmatch(r'"[0-9a-f]{32}"', tag), (route, status, full)
+            assert full["Cache-Control"] == "no-cache" and full["Content-Length"] == str(len(old)), (route, full)
+            for match in (tag, "W/" + tag, f'"other", {tag}', "*"):
+                status, headers, body = get(route, match)
+                assert status == 304 and body == b"", (route, match, status)
+                # A 304 replaces the stored headers, so it carries the same ones, security headers included.
+                assert headers == {k: v for k, v in full.items() if k not in ("Content-Type", "Content-Length")}, (route, headers)
+                assert "script-src 'self'" in headers["Content-Security-Policy"] and "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+                assert headers["X-Content-Type-Options"] == "nosniff" and headers["Referrer-Policy"] == "no-referrer"
+            for other in ("", '"other"', tag[:-2] + '"', tag.strip('"'), f'{tag}, "{"x" * 300}"'):
+                assert get(route, other)[::2] == (200, old), (route, other)
+            assert get(route, tag, "attacker.example")[0] == 403, "the Host check comes first"
+            # Same size and same date: the content alone decides.
+            (www / name).write_bytes(new); os.utime(www / name, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            status, headers, body = get(route, tag)
+            assert status == 200 and body == new and headers["ETag"] != tag, (route, status, headers)
+            assert get(route, headers["ETag"])[0] == 304, route
+    finally:
+        for name, content in kept.items():
+            if content is None: (www / name).unlink(missing_ok=True)
+            else: (www / name).write_bytes(content)
+    print("UI files: 304 for a matching ETag with the security headers, 200 after the file changes passed")
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix="harmony-local-") as directory:
         base = Path(directory)
@@ -281,7 +439,8 @@ exec cat '{base}/wpa-status.txt'
             probe.bind(("127.0.0.1", 0)); roku_port = probe.getsockname()[1]
         subprocess.run([os.environ.get("CC", "gcc"), "-Os", "-DCJSON_NESTING_LIMIT=32", "-DLOCAL_TEST_NO_REBOOT=1",
                         f"-DLOCAL_ROKU_PORT={roku_port}", "-DLOCAL_TEST_ROKU_LOOPBACK=1",
-                        "-DWIFI_LOG_POLL=0.2", "-DWIFI_LOG_RECHECK=0.1"] +
+                        "-DWIFI_LOG_POLL=0.2", "-DWIFI_LOG_RECHECK=0.1",
+                        "-DHTTP_STALL_MS=3000", "-DHTTP_REQUEST_MS=6000", "-DHTTP_SEND_MS=2000"] +
                        [f'-D{k}="{v}"' for k, v in defs.items()] +
                        [str(source / p) for p in ("codex_webui.c", "vendor/cJSON.c", "vendor/monocypher.c", "vendor/monocypher-ed25519.c")] +
                        ["-o", str(binary)], check=True)
@@ -680,6 +839,64 @@ exec cat '{base}/wpa-status.txt'
             assert result["state"] == "completed" and len(result["result"]["apps"]) == 40, "at most 40, and the result still fits the operation record"
             assert roku_config([tv, box]) == 200
             assert roku_send("roku_tv", "Netflix")["state"] == "failed", "removing the favourite removes the command"
+            # The command queue: idle cost, order, cancel, stale holds and restarts.
+            def stop_coordinator():
+                os.killpg(coordinator.pid, signal.SIGKILL); coordinator.wait(timeout=5)
+            def start_coordinator():
+                return subprocess.Popen([binary, "--coordinator"], stdout=log, stderr=log, start_new_session=True)
+            def queue_roku(command, device="roku_tv"):
+                status, op, _ = request("commands/send", {"deviceId": device, "command": command, "transport": "roku", "mode": "tap"}, cookie, csrf)
+                assert status == 202, (status, op)
+                return op["id"]
+            def ended(op_id):
+                for _ in range(200):
+                    result = request("operations?id=" + op_id, cookie=cookie)[1]
+                    if result["state"] in ("completed", "failed", "cancelled"): return result
+                    time.sleep(.05)
+                raise AssertionError("operation did not finish")
+            def idle_bytes():
+                """What the coordinator reads in a second without a press."""
+                def total(): return int(re.search(r"rchar: (\d+)", Path(f"/proc/{coordinator.pid}/io").read_text())[1])
+                time.sleep(.3); before = total(); time.sleep(1); return total() - before
+            def operations(): return sorted(p for p in ops.glob("*.json") if re.match(r"\d{10}_", p.name))
+            for _ in range(32): last = queue_roku("Home"); ended(last)
+            assert len(operations()) == 32 and sum(p.stat().st_size for p in operations()) > 4000
+            assert idle_bytes() < 1000, "an idle coordinator does not read finished operations"
+            # The same after a restart, which has to look at the history once.
+            stop_coordinator(); del seen[:]
+            coordinator = start_coordinator()
+            assert idle_bytes() < 1000 and seen == [], "a restart reads the history once and sends nothing again"
+            # Queued while nothing runs: taken in order after the restart, except a cancelled one and a hold whose lease ran out.
+            # One that was already running when the coordinator died is failed, not sent again.
+            stop_coordinator()
+            interrupted = queue_roku("Back"); path = ops / (interrupted + ".json")
+            path.write_text(json.dumps({**json.loads(path.read_text()), "state": "running"}))
+            hold = request("commands/send", {"deviceId": "123", "command": "VolumeUp", "mode": "hold", "transport": "ir"}, cookie, csrf)[1]["id"]
+            waiting = [queue_roku(c) for c in ("Up", "Down", "Left", "Right")]
+            assert request("operations", {"id": waiting[1], "action": "cancel"}, cookie, csrf)[0] == 200
+            # A press still being written, or left half written by a crash, is not a press.
+            stray = ops / (waiting[0] + ".json.new-AbCdEf"); stray.write_text((ops / (waiting[0] + ".json")).read_text())
+            time.sleep(1.3)
+            coordinator = start_coordinator()
+            assert [ended(i)["state"] for i in waiting] == ["completed", "cancelled", "completed", "completed"]
+            assert ended(hold)["state"] == "cancelled"
+            assert "restarted" in ended(interrupted)["result"]["error"]
+            assert seen == [("POST", "/keypress/" + k) for k in ("Up", "Left", "Right")], seen
+            assert idle_bytes() < 1000
+            # The sequence is saved before the operation. However long the gap, the press is still found when it arrives...
+            del seen[:]
+            number = int((ops / "sequence").read_text()) + 1; template = json.loads((ops / (waiting[0] + ".json")).read_text())
+            (ops / "sequence.tmp").write_text(str(number)); (ops / "sequence.tmp").rename(ops / "sequence")
+            time.sleep(.3)
+            late = f"{number:010d}_0123456789abcdef"
+            (ops / "late.tmp").write_text(json.dumps({**template, "id": late, "state": "queued"})); (ops / "late.tmp").rename(ops / (late + ".json"))
+            assert ended(late)["state"] == "completed" and seen == [("POST", "/keypress/Up")], seen
+            # ...and if the server died in that gap, the next press works and the coordinator goes quiet again.
+            (ops / "sequence.tmp").write_text(str(number + 1)); (ops / "sequence.tmp").rename(ops / "sequence")
+            time.sleep(.2)
+            assert ended(queue_roku("Down"))["state"] == "completed" and seen[1:] == [("POST", "/keypress/Down")], seen
+            assert idle_bytes() < 1000
+            stray.unlink()
             # A Roku command can be an activity step; an unknown transport still cannot.
             current = request("configuration", cookie=cookie)[1]
             current["activities"] = [{"id": "watch", "name": "Watch", "steps": [{"deviceId": "roku_tv", "command": "Home", "transport": "roku"}], "exitSteps": []}]
@@ -882,6 +1099,8 @@ exec cat '{base}/wpa-status.txt'
             assert json.loads((resources / "DeviceList.json").read_text()) == fixtures["DeviceList"]
             assert not (journal / "pending").exists()
             check_resources(request, cookie, csrf, resources)
+            check_asset_cache(port, www)
+            check_connections(server, port, request, press, wait_role, local, www)
             print("Local API: pairing, approval/revocation, ownership, origin/CSRF, revisions, backups, cancellation, signature/framing validation and crash recovery passed")
         finally:
             for process in (coordinator, server):

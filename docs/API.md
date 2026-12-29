@@ -3,6 +3,29 @@
 Use `/api/v1`. JSON bodies are bounded to 512 KiB; most command bodies are
 limited further. Responses describe hub acceptance, not IR reception.
 
+## Connections
+
+Each connection carries one request; the reply closes it. Eight requests are handled
+at the same time. A connection that has sent nothing does not count: up to 32 can wait,
+each for 5 seconds, and a new one takes the place of the oldest.
+
+When all eight are taken, the hub reads the request (for at most 3 seconds) and answers
+503 with `{"ok":false,"error":"The hub is busy. Try again."}`. If more than four are
+being refused at once, it answers without waiting for the rest of the request, so the
+connection can also be reset. A refused request is not acted on and never kept for later.
+
+The headers must arrive within 5 seconds and the whole request within 15, without a pause
+of more than 5; otherwise the hub closes the connection and does not act on the request.
+It also gives up on a client that takes none of the reply for 10 seconds, and on any
+request 45 seconds after receiving it.
+
+## Page Files
+
+The pages, scripts, styles and icons (`/`, `/app.js`, `/go`, `/go/go.js`, ...) are sent with
+`Cache-Control: no-cache` and an `ETag` made from the file's content. A browser asks again on
+every open, but when its `If-None-Match` still matches, the hub answers 304 without the file.
+API replies are not cached this way.
+
 ## Pairing
 
 `GET /api/v1/session` reports pairing state, `buttonAvailable` and the current
