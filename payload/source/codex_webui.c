@@ -2422,15 +2422,55 @@ static void free_request(struct request *req) {
 
 #include "local_api.h"
 
-static int read_request(int fd, struct request *req) {
+/* Connections. The listener keeps a connection that has sent nothing yet, so browsers' spare
+   connections cost no process. As soon as data arrives it goes to a worker, or is refused. */
+#define HTTP_WORKERS 8           /* handle requests */
+#define HTTP_REFUSERS 4          /* read a request only to answer that the hub is busy */
+#define HTTP_WAITING 32          /* connections that have sent nothing; the oldest makes room for a new one */
+#ifndef HTTP_STALL_MS
+#define HTTP_STALL_MS 5000       /* limit for the first byte, for all headers, and for any pause in a body */
+#endif
+#ifndef HTTP_REQUEST_MS
+#define HTTP_REQUEST_MS 15000    /* limit for receiving a whole request */
+#endif
+#ifndef HTTP_REFUSE_MS
+#define HTTP_REFUSE_MS 3000      /* the same when it is going to be refused */
+#endif
+#ifndef HTTP_SEND_MS
+#define HTTP_SEND_MS 10000       /* limit for a client that takes none of the reply */
+#endif
+#define HTTP_HANDLE_SECONDS 45   /* limit for acting on a received request and sending the reply */
+
+/* recv() that gives up at the deadline, or when nothing arrives for HTTP_STALL_MS. */
+static int http_recv(int fd, char *buf, int len, double deadline) {
+    double stalled = local_milliseconds() + HTTP_STALL_MS;
+    if (len <= 0) return 0;
+    if (deadline > stalled) deadline = stalled;
+    while (1) {
+        double left = deadline - local_milliseconds();
+        struct timeval wait; fd_set ready; int got;
+        if (left <= 0) { errno = ETIMEDOUT; return -1; }
+        wait.tv_sec = (long)(left / 1000); wait.tv_usec = (long)(left - wait.tv_sec * 1000.0) * 1000;
+        FD_ZERO(&ready); FD_SET(fd, &ready);
+        got = select(fd + 1, &ready, NULL, NULL, &wait);
+        if (got < 0 && errno != EINTR) return -1;
+        if (got <= 0) continue;
+        got = recv(fd, buf, len, MSG_DONTWAIT);
+        if (got >= 0 || (errno != EAGAIN && errno != EINTR)) return got;
+    }
+}
+
+static int read_request(int fd, struct request *req, int limit_ms) {
+    double deadline = local_milliseconds() + limit_ms, header_deadline = local_milliseconds() + HTTP_STALL_MS;
     char *buf;
     char *header_end, *line_end, *p;
     int n = 0, clen, orig_clen = 0, header_len, have_length = 0;
     memset(req, 0, sizeof(*req));
+    if (header_deadline > deadline) header_deadline = deadline;
     buf = (char *)malloc(MAX_REQUEST_BYTES);
     if (!buf) return -1;
     while (n < MAX_REQUEST_BYTES - 1) {
-        int got = recv(fd, buf + n, n < 8192 ? 8192 - n : 0, 0);
+        int got = http_recv(fd, buf + n, n < 8192 ? 8192 - n : 0, header_deadline);
         if (got <= 0) {
             free(buf);
             return -1;
@@ -2473,7 +2513,8 @@ static int read_request(int fd, struct request *req) {
                 p = e + 2;
             }
             while (n < header_len + orig_clen) {
-                got = recv(fd, buf + n, header_len + orig_clen - n, 0);
+                got = http_recv(fd, buf + n, header_len + orig_clen - n, deadline);
+                if (got < 0 && errno == ETIMEDOUT) { free(buf); return -1; }
                 if (got <= 0) break;
                 if (memchr(buf + n, 0, got)) { free(buf); return -1; }
                 n += got; buf[n] = 0;
@@ -2515,7 +2556,8 @@ static void send_payload_too_large(int fd, const struct request *req) {
 
 static void handle_client(int client) {
     struct request req;
-    if (read_request(client, &req) != 0) { free_request(&req); return; }
+    if (read_request(client, &req, HTTP_REQUEST_MS) != 0) { free_request(&req); return; }
+    alarm(HTTP_HANDLE_SECONDS);  /* a slow upload must not use up the time to act on it */
     if (req.body_truncated) { send_payload_too_large(client, &req); free_request(&req); return; }
     if (local_dispatch(client, &req) || local_compat_dispatch(client, &req)) { free_request(&req); return; }
     if (!local_legacy_authorize(client, &req)) { free_request(&req); return; }
@@ -2529,12 +2571,14 @@ static void handle_client(int client) {
     free_request(&req);
 }
 
-static pid_t http_workers[8];
+static struct { int fd; double deadline; } http_waiting[HTTP_WAITING];  /* oldest first */
+static int http_waiting_count;
+static pid_t http_workers[HTTP_WORKERS + HTTP_REFUSERS];
 static void reap_children(void) {
     int saved_errno = errno;
     pid_t pid; size_t i;
     while ((pid = waitpid(-1, NULL, WNOHANG)) > 0)
-        for (i = 0; i < 8; i++) if (http_workers[i] == pid) http_workers[i] = 0;
+        for (i = 0; i < HTTP_WORKERS + HTTP_REFUSERS; i++) if (http_workers[i] == pid) http_workers[i] = 0;
     errno = saved_errno;
 }
 
@@ -2557,6 +2601,80 @@ static void start_bthid_keyboard_runtime(void) {
               "fi",
               (char *)NULL);
         _exit(127);
+    }
+}
+
+static void http_send_busy(int client) {
+    static const char reply[] =
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        "{\"ok\":false,\"error\":\"The hub is busy. Try again.\"}";
+    send(client, reply, sizeof(reply) - 1, MSG_DONTWAIT);
+}
+
+/* Refuse from the listener itself, which must never block: take what has arrived, answer, close. */
+static void http_refuse_now(int client) {
+    char skip[4096]; int i;
+    for (i = 0; i < 32 && recv(client, skip, sizeof(skip), MSG_DONTWAIT) > 0; i++) {}
+    http_send_busy(client);
+}
+
+/* The client has sent something. Hand it to a worker now or refuse it now: a request that is kept until
+   a worker is free would press a button long after the person did. Always closes the listener's copy. */
+static void http_start(int client, int listener, int button_fd) {
+    size_t slot; sigset_t blocked, saved; pid_t pid = -1; int i;
+    sigemptyset(&blocked); sigaddset(&blocked, SIGCHLD); sigprocmask(SIG_BLOCK, &blocked, &saved);
+    reap_children();
+    for (slot = 0; slot < HTTP_WORKERS + HTTP_REFUSERS && http_workers[slot]; slot++) {}
+    if (slot < HTTP_WORKERS + HTTP_REFUSERS) pid = fork();
+    if (pid == 0) {
+        struct timeval timeout = {HTTP_SEND_MS / 1000, HTTP_SEND_MS % 1000 * 1000};
+        /* The listener reaps workers; each worker must reap its own helpers. */
+        signal(SIGCHLD, SIG_DFL);
+        sigprocmask(SIG_SETMASK, &saved, NULL);
+        close(listener);
+        if (button_fd >= 0) close(button_fd);
+        for (i = 0; i < http_waiting_count; i++) close(http_waiting[i].fd);
+        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        alarm(HTTP_HANDLE_SECONDS);
+        if (slot < HTTP_WORKERS) handle_client(client);
+        else {
+            /* Closing before the request is read can reset the connection and lose the answer. */
+            struct request req;
+            read_request(client, &req, HTTP_REFUSE_MS);
+            http_send_busy(client);
+        }
+        close(client);
+        _exit(0);
+    }
+    if (pid > 0) http_workers[slot] = pid;
+    sigprocmask(SIG_SETMASK, &saved, NULL);
+    if (pid < 0) http_refuse_now(client);
+    close(client);
+}
+
+static void http_forget(int i) {
+    http_waiting_count--;
+    memmove(&http_waiting[i], &http_waiting[i + 1], (http_waiting_count - i) * sizeof(http_waiting[0]));
+}
+
+static void http_wait(int client) {
+    if (client >= FD_SETSIZE) { close(client); return; }
+    if (http_waiting_count == HTTP_WAITING) { close(http_waiting[0].fd); http_forget(0); }
+    http_waiting[http_waiting_count].fd = client;
+    http_waiting[http_waiting_count++].deadline = local_milliseconds() + HTTP_STALL_MS;
+}
+
+/* Start every waiting connection that has sent something; close those that hung up or ran out of time. */
+static void http_serve_waiting(const fd_set *ready, int listener, int button_fd) {
+    int i = 0;
+    while (i < http_waiting_count) {
+        int client = http_waiting[i].fd; char first; ssize_t n = -1;
+        errno = EAGAIN;
+        if (FD_ISSET(client, ready)) n = recv(client, &first, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR) && local_milliseconds() < http_waiting[i].deadline) { i++; continue; }
+        http_forget(i);
+        if (n > 0) http_start(client, listener, button_fd);
+        else close(client);
     }
 }
 
@@ -2608,7 +2726,7 @@ int main(int argc, char **argv) {
         perror("bind");
         return 1;
     }
-    if (listen(fd, 8) != 0) {
+    if (listen(fd, HTTP_WAITING) != 0) {
         perror("listen");
         return 1;
     }
@@ -2617,16 +2735,24 @@ int main(int argc, char **argv) {
     unlink(LOCAL_PAIR_WINDOW);
     button_fd = open(LOCAL_BUTTON_DEVICE, O_RDONLY | O_NONBLOCK);
     local_button_available = button_fd >= 0;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);  /* a client can hang up between select and accept */
     while (1) {
-        int client;
+        int client, i, top = button_fd > fd ? button_fd : fd;
         fd_set ready;
-        size_t slot;
-        sigset_t blocked, saved;
-        pid_t pid;
+        struct timeval wait;
         reap_children();
         FD_ZERO(&ready); FD_SET(fd, &ready);
         if (button_fd >= 0) FD_SET(button_fd, &ready);
-        if (select((button_fd > fd ? button_fd : fd) + 1, &ready, NULL, NULL, NULL) < 0) continue;
+        for (i = 0; i < http_waiting_count; i++) {
+            FD_SET(http_waiting[i].fd, &ready);
+            if (http_waiting[i].fd > top) top = http_waiting[i].fd;
+        }
+        if (http_waiting_count) {  /* the oldest runs out first */
+            double left = http_waiting[0].deadline - local_milliseconds();
+            if (left < 0) left = 0;
+            wait.tv_sec = (long)(left / 1000); wait.tv_usec = (long)(left - wait.tv_sec * 1000.0) * 1000;
+        }
+        if (select(top + 1, &ready, NULL, NULL, http_waiting_count ? &wait : NULL) < 0) continue;
         if (button_fd >= 0 && FD_ISSET(button_fd, &ready)) {
             struct input_event event; ssize_t n;
             while ((n = read(button_fd, &event, sizeof(event))) == sizeof(event)) local_button_event(&button, &event);
@@ -2635,37 +2761,10 @@ int main(int argc, char **argv) {
                 unlink(LOCAL_PAIR_WINDOW); memset(&button, 0, sizeof(button));
             }
         }
+        /* Before accepting, so that a connection dropped to make room is one that has sent nothing. */
+        http_serve_waiting(&ready, fd, button_fd);
         if (!FD_ISSET(fd, &ready)) continue;
         client = accept(fd, NULL, NULL);
-        if (client < 0) {
-            if (errno == EINTR) continue;
-            continue;
-        }
-        sigemptyset(&blocked); sigaddset(&blocked, SIGCHLD); sigprocmask(SIG_BLOCK, &blocked, &saved);
-        reap_children();
-        for (slot = 0; slot < 8 && http_workers[slot]; slot++) {}
-        if (slot == 8) {
-            sigprocmask(SIG_SETMASK, &saved, NULL);
-            send_text(client, "503 Service Unavailable", "Hub is busy. Try again.\n"); close(client); continue;
-        }
-        pid = fork();
-        if (pid == 0) {
-            /* The listener reaps workers; each worker must reap its own helpers. */
-            signal(SIGCHLD, SIG_DFL);
-            sigprocmask(SIG_SETMASK, &saved, NULL);
-            close(fd);
-            if (button_fd >= 0) close(button_fd);
-            { struct timeval timeout = {5, 0}; setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)); }
-            alarm(45);
-            handle_client(client);
-            close(client);
-            _exit(0);
-        }
-        if (pid > 0) http_workers[slot] = pid;
-        sigprocmask(SIG_SETMASK, &saved, NULL);
-        if (pid < 0) {
-            send_text(client, "503 Service Unavailable", "Hub is busy. Try again.\n");
-        }
-        close(client);
+        if (client >= 0) http_wait(client);
     }
 }

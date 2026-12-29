@@ -79,7 +79,7 @@ async function api(path, body) {
         method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Harmony-CSRF':state.session?.csrf||''}:{},body:body?JSON.stringify(body):undefined});
       const result=await response.json().catch(error=>{
         if(error.name!=='SyntaxError')throw error;
-        // The hub turns requests away in plain text when all its workers are taken.
+        // Not every refusal is JSON: an older hub says it is busy in plain text.
         if(response.status===503||response.status===413)connection(true);
         throw Object.assign(Error(response.status===503?BUSY_MESSAGE:`Request failed (${response.status})`),{status:response.status});
       });

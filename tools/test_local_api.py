@@ -241,6 +241,122 @@ def check_wifi_log(binary, base, local, ops, network_status):
     print("Wi-Fi log: drops with reason and signal, reconnect count across restarts, no write per poll, 40 events and few flash writes under flapping passed")
 
 
+def check_connections(server, port, request, press, wait_role, local, www):
+    """Idle, slow and too many connections. Nothing may be acted on later than it was sent."""
+    host = f"Host: 127.0.0.1:{port}\r\n"
+    get = f"GET /api/v1/session HTTP/1.1\r\n{host}\r\n".encode()
+    partial = f"POST /api/v1/setup HTTP/1.1\r\n{host}Content-Length: 1000\r\n\r\n{{".encode()
+    pair_body = json.dumps({"name": "Too late", "button": True}).encode()
+    pair = f"POST /api/v1/controllers/request HTTP/1.1\r\n{host}Content-Length: {len(pair_body)}\r\n\r\n".encode() + pair_body
+    opened = []
+
+    def connect():
+        sock = socket.create_connection(("127.0.0.1", port), timeout=30); opened.append(sock); return sock
+
+    def close_all():
+        while opened: opened.pop().close()
+
+    def workers():
+        return len(subprocess.run(["pgrep", "-P", str(server.pid)], stdout=subprocess.PIPE).stdout.split())
+
+    def wait_workers(count, timeout=20):
+        deadline = time.time() + timeout
+        while workers() != count:
+            assert time.time() < deadline, f"{workers()} workers, expected {count}"
+            time.sleep(.01)
+
+    def read_all(sock):
+        data = b""
+        try:
+            while True:
+                part = sock.recv(65536)
+                if not part: return data
+                data += part
+        except ConnectionResetError: return data
+
+    def assert_busy(reply):
+        head, _, body = reply.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 503 ") and b"Content-Type: application/json" in head, reply
+        assert json.loads(body) == {"ok": False, "error": "The hub is busy. Try again."}, reply
+
+    try:
+        wait_workers(0)
+        # Idle connections, also more than the hub keeps, take no worker and do not stop a request or the Pair button.
+        for idle in (12, 40):
+            for _ in range(idle): connect()
+            for _ in range(5): assert request("session")[0] == 200, idle
+            assert workers() == 0, "an idle connection must not cost a process"
+            status, _, cookie = request("controllers/request", {"name": f"Idle {idle}", "button": True})
+            assert status == 200; press(); assert wait_role(cookie, "owner") == "owner"
+            if idle == 12:   # an idle connection is still good when it is used at last
+                opened[0].sendall(get); assert read_all(opened[0]).startswith(b"HTTP/1.1 200 ")
+            close_all()
+        # An idle connection is closed in the end, without an answer.
+        started = time.time(); assert read_all(connect()) == b""; assert 2 < time.time() - started < 15
+        close_all()
+
+        # One byte at a time: cut off, in the headers and in the body, and never acted on.
+        def trickle(first, rest, result):
+            sock = connect(); sock.sendall(first); started = time.time()
+            try:
+                for byte in rest:
+                    sock.sendall(bytes([byte])); time.sleep(.1)
+                    if time.time() - started > 25: break
+            except OSError: pass
+            result.append((time.time() - started, read_all(sock)))
+        before = (local / "controllers.json").read_bytes()
+        results = {"headers": [], "body": []}
+        slow_body = b" " * 990 + pair_body
+        head = f"POST /api/v1/controllers/request HTTP/1.1\r\n{host}Content-Length: {len(slow_body)}\r\n\r\n".encode()
+        threads = [threading.Thread(target=trickle, args=(b"G", get[1:-4] + b"\r\nX-Slow: " + b"x" * 990, results["headers"])),
+                   threading.Thread(target=trickle, args=(head, slow_body, results["body"]))]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        for part, low, high in (("headers", 2, 15), ("body", 5, 20)):
+            took, reply = results[part][0]
+            assert low < took < high and reply == b"", (part, took, reply)
+        assert (local / "controllers.json").read_bytes() == before
+        close_all(); wait_workers(0)
+
+        # A client that never reads its reply does not keep a worker.
+        (www / "profiles.js").write_bytes(b"/" * (500 * 1024))
+        deaf = socket.socket(); opened.append(deaf); deaf.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        deaf.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 536)  # keeps the hub's send buffer smaller than the reply
+        deaf.connect(("127.0.0.1", port))
+        deaf.sendall(f"GET /profiles.js HTTP/1.1\r\n{host}\r\n".encode())
+        started = time.time(); wait_workers(1); wait_workers(0); assert 1 < time.time() - started < 15, "the reply must have been stuck, then given up"
+        close_all()
+
+        # All workers taken: the answer is JSON, and comes after the request was read.
+        for _ in range(8): connect().sendall(partial)
+        wait_workers(8)
+        late = connect(); late.sendall(pair[:-1])
+        late.settimeout(.3)
+        try: early = late.recv(1)
+        except socket.timeout: early = None
+        assert early is None, "answered before the request was read"
+        late.settimeout(30); late.sendall(pair[-1:]); assert_busy(read_all(late))
+        status, result, _ = request("controllers/request", {"name": "Too late", "button": True})
+        assert (status, result) == (503, {"ok": False, "error": "The hub is busy. Try again."})
+        close_all(); wait_workers(0)
+
+        # The places for refusing taken as well: refused at once. The POST must not wait for a worker to be free,
+        # whether its client is still there or has hung up.
+        for _ in range(8): connect().sendall(partial)
+        wait_workers(8)
+        for _ in range(4): connect().sendall(partial)
+        wait_workers(12)
+        gone = connect(); gone.sendall(pair); gone.close()
+        late = connect(); started = time.time(); late.sendall(pair); assert_busy(read_all(late)); took = time.time() - started
+        assert workers() == 12 and took < 2, (workers(), took)
+        close_all(); wait_workers(0)
+        assert request("session")[0] == 200
+        time.sleep(1)
+        assert (local / "controllers.json").read_bytes() == before, "a refused POST was acted on later"
+    finally:
+        close_all()
+    print("Connections: 12 and 40 idle sockets, slow senders, a client that does not read, JSON busy answers and no late POST passed")
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix="harmony-local-") as directory:
         base = Path(directory)
@@ -281,7 +397,8 @@ exec cat '{base}/wpa-status.txt'
             probe.bind(("127.0.0.1", 0)); roku_port = probe.getsockname()[1]
         subprocess.run([os.environ.get("CC", "gcc"), "-Os", "-DCJSON_NESTING_LIMIT=32", "-DLOCAL_TEST_NO_REBOOT=1",
                         f"-DLOCAL_ROKU_PORT={roku_port}", "-DLOCAL_TEST_ROKU_LOOPBACK=1",
-                        "-DWIFI_LOG_POLL=0.2", "-DWIFI_LOG_RECHECK=0.1"] +
+                        "-DWIFI_LOG_POLL=0.2", "-DWIFI_LOG_RECHECK=0.1",
+                        "-DHTTP_STALL_MS=3000", "-DHTTP_REQUEST_MS=6000", "-DHTTP_SEND_MS=2000"] +
                        [f'-D{k}="{v}"' for k, v in defs.items()] +
                        [str(source / p) for p in ("codex_webui.c", "vendor/cJSON.c", "vendor/monocypher.c", "vendor/monocypher-ed25519.c")] +
                        ["-o", str(binary)], check=True)
@@ -882,6 +999,7 @@ exec cat '{base}/wpa-status.txt'
             assert json.loads((resources / "DeviceList.json").read_text()) == fixtures["DeviceList"]
             assert not (journal / "pending").exists()
             check_resources(request, cookie, csrf, resources)
+            check_connections(server, port, request, press, wait_role, local, www)
             print("Local API: pairing, approval/revocation, ownership, origin/CSRF, revisions, backups, cancellation, signature/framing validation and crash recovery passed")
         finally:
             for process in (coordinator, server):
