@@ -245,7 +245,7 @@ for(const file of ['app.js','go.js']){
     const answer=(status,body)=>({ok:status<400,status,json:async()=>structuredClone(body)});
     const context=vm.createContext({state:{session:{csrf:'t'},online:true,config:{activities:[{id:'watch',steps:[],screen:{cells:[{deviceId:'tv',command:'VolumeUp'},{deviceId:'tv',command:'VolumeDown'}]}}]},
         devices:[{id:'tv',transport:'ir',commands:[{name:'VolumeUp'},{name:'VolumeDown'}]}]},
-      window:{},$:()=>element,readLocal:()=>'watch',escape:String,icon:()=>'',stopHold(){},sleep:async()=>{},CONNECTION_LABEL:{},OFFLINE_NOTICE:'offline',
+      window:{addEventListener(){}},document:{addEventListener(){}},$:()=>element,readLocal:()=>'watch',escape:String,icon:()=>'',stopHold(){},sleep:async()=>{},CONNECTION_LABEL:{},OFFLINE_NOTICE:'offline',
       ensureOnline:async()=>false,parseRoute:()=>({name:'activity',params:['watch']}),location:{hash:''},Date:{now:()=>now},AbortController,setTimeout:()=>0,clearTimeout(){},
       notice:(text,error)=>notices.push({text,error:!!error}),
       fetch:async(url,options)=>{
