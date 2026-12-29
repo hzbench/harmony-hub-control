@@ -63,7 +63,10 @@ address and port; DNS aliases and cross-origin requests are rejected.
 
 The response contains an operation ID and initial `queued` state.
 Poll operations; terminal states are `completed`, `failed` and `cancelled`.
-Renew a hold every 250 ms with `{"id":"<id>","action":"keepalive"}`.
+Renew a hold every 250 ms with `{"id":"<id>","action":"keepalive"}`. The reply is
+the operation, so a hold needs no separate polling. Once the operation is over a
+keepalive gets 409; read the operation once to learn how it ended. If the hub is
+slow, limit how many keepalives wait for a reply.
 Release with `action:"cancel"`. A lost lease stops after 1.2 seconds; every
 hold stops after 30 seconds. Only its controller or the owner can cancel it.
 

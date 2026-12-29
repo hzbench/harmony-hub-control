@@ -43,9 +43,45 @@ console.log('Hash routing parses tabs and drill-ins, decodes params and falls ba
   state.online=null;context.fetch=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'The hub is busy.'})});
   const busy=await api('x',{}).catch(e=>e);context.fetch=realFetch;
   assert.equal(busy.message,'The hub is busy.');assert.equal(busy.status,409);assert.equal(state.online,true);
+  // With all its workers taken the hub answers in plain text, so reading it as JSON fails. A POST is not sent again.
+  for(const [status,message] of [[503,'The hub is busy. Try again.'],[413,'Request failed (413)']]){
+    let sent=0;state.online=null;
+    context.fetch=async()=>{sent++;return {ok:false,status,json:async()=>vm.runInContext("JSON.parse('Hub is busy. Try again.\\n')",context)};};
+    const plain=await api('x',{}).catch(e=>e);context.fetch=realFetch;
+    assert.equal(plain.message,message);assert.equal(plain.status,status);assert.equal(state.online,true);assert.equal(sent,1);
+  }
+  // Any other reply that is not JSON (a captive portal, say) does not show the hub as connected.
+  state.online=false;context.fetch=async()=>({ok:true,status:200,json:async()=>vm.runInContext("JSON.parse('<html>')",context)});
+  await assert.rejects(()=>api('x'),{message:'Request failed (200)'});context.fetch=realFetch;assert.equal(state.online,false);
   state.online=null;   // as the page starts, for what follows
 }
 console.log('A timed-out or unreachable hub is reported in words, not the browser\u2019s wording');
+
+// A GET that hits a network error is sent once more. A POST is never sent again, and neither is anything the hub answered.
+{
+  const realFetch=context.fetch,lost=()=>vm.runInContext("new TypeError('Load failed')",context);
+  const ok={ok:true,status:200,json:async()=>({role:'owner'})};
+  const run=async(path,body,...steps)=>{const sent=[];state.online=null;
+    context.fetch=async(url,options)=>{sent.push(options.method);const step=steps[Math.min(sent.length,steps.length)-1];if(step instanceof Error||step?.name)throw step;return step;};
+    const outcome=await api(path,body).then(value=>({value}),error=>({error}));context.fetch=realFetch;return {...outcome,sent};};
+  let r=await run('session',undefined,lost(),ok);
+  assert.deepEqual(r.sent,['GET','GET']);assert.equal(r.value.role,'owner');assert.equal(state.online,true,'a retry that works never shows as offline');
+  r=await run('session',undefined,lost());
+  assert.deepEqual(r.sent,['GET','GET'],'only one retry');assert.equal(r.error.unreachable,true);assert.equal(state.online,false);
+  // The connection can also drop while the answer is being read.
+  r=await run('session',undefined,{ok:true,status:200,json:async()=>{throw lost();}},ok);
+  assert.deepEqual(r.sent,['GET','GET']);assert.equal(r.value.role,'owner');
+  for(const [path,body] of [['commands/send',{deviceId:'1',command:'Play'}],['activities/run',{activityId:'w'}],['operations',{id:'1',action:'keepalive'}],['commands/learn',{}]]){
+    r=await run(path,body,lost(),ok);
+    assert.deepEqual(r.sent,['POST'],path+' is not sent again');assert.equal(r.error.unreachable,true);assert.equal(state.online,false);
+  }
+  r=await run('session',undefined,Object.assign(new Error('aborted'),{name:'AbortError'}),ok);
+  assert.deepEqual(r.sent,['GET'],'a timeout is not retried');assert.equal(r.error.timedOut,true);
+  r=await run('session',undefined,{ok:false,status:503,json:async()=>({ok:false,error:'The hub is busy.'})},ok);
+  assert.deepEqual(r.sent,['GET'],'an answer from the hub is not retried');assert.equal(r.error.status,503);
+  state.online=null;
+}
+console.log('A GET is retried once after a network error; a POST is not');
 
 // A button must let a vertical swipe scroll the page: touch-action none on a remote's buttons made the remote
 // impossible to scroll from anywhere a button was. (The press itself is cancelled by pointercancel when a pan starts.)
@@ -513,13 +549,20 @@ setActivity({id:'a',steps:[{delay:1},{deviceId:'missing'}]});
 assert.deepEqual(J(await press('up')),[]);
 setActivity(null);state.config={activities:[]};assert.deepEqual(J(await press('up')),[]);
 setActivity({id:'a',steps:[{deviceId:'tv'}]});state.online=false;assert.deepEqual(J(await press('up')),[]);state.online=true;
-// Ignored while a previous volume command is still in flight.
+console.log('Hardware volume uses a screen volume cell, else the start-step devices, and skips stale targets');
+// Behaviour of the press queue itself is in test_local_controls.mjs, against both UIs. Here: the real connection() empties it.
 let finishOp;context.operation=()=>new Promise(r=>finishOp=r);
-sent.length=0;context.window.harmonyHardwareVolume('up');context.window.harmonyHardwareVolume('up');await flush();
-assert.equal(sent.length,1);finishOp({state:'completed'});await flush();
+for(const lost of [false,null]){
+  sent.length=0;for(let i=0;i<3;i++)context.window.harmonyHardwareVolume('up');await flush();
+  assert.equal(sent.length,1,'the next press waits for the one in flight');
+  connection(lost);connection(true);finishOp({state:'completed'});await flush();
+  assert.equal(sent.length,1,'presses waiting when the hub went away are not sent after it returns');
+}
 context.operation=async()=>({state:'completed'});
 assert.deepEqual(J(await press('up')),[['tv','VolumeUp']]);
-console.log('Hardware volume uses a screen volume cell, else the start-step devices, skips stale targets and ignores overlapping presses');
+sent.length=0;for(let i=0;i<3;i++)context.window.harmonyHardwareVolume('up');for(let i=0;i<5;i++)await flush();
+assert.deepEqual(sent.map(c=>c.command),['VolumeUp','VolumeUp','VolumeUp']);
+console.log('Quick volume presses are all sent, and going offline drops the ones still waiting');
 // Regression: an empty reserved notice has no height unless the rule gives it one,
 // which let "Sent to the hub." push the whole remote down under the user's finger.
 assert.match(css,/body\[data-reserve-notice=true\] #notice\{min-height:\d+px\}/);
@@ -1763,3 +1806,50 @@ console.log('Software update: file checks, chunked upload, the wait through the 
 }
 console.log('Typing is sent in order and in chunks; the Keyboard button appears only where a device can type');
 console.log('Switching screens clears the previous screen’s handlers');
+
+// Session polling stops while the page is hidden and asks once as soon as it is visible again, in both UIs.
+// Each page is loaded whole, startup included, with a clock the test moves by hand.
+for(const [name,code] of [['go.js',source],['app.js',appSource]]) {
+  const timers=new Map(),listeners=[],requests=[],nodes={},saved=new Map();let clock=0,seq=0,down=false,role='control',held=null;
+  const node=()=>({dataset:{},classList:{add(){},remove(){},toggle(){}},style:{},hidden:false,textContent:'',innerHTML:'',value:'',setAttribute(){},removeAttribute(){},focus(){},addEventListener(){},querySelector:()=>node(),querySelectorAll:()=>[]});
+  const listen=(type,fn)=>listeners.push({type,fn});
+  const document={hidden:false,title:'',body:node(),documentElement:node(),getElementById:id=>nodes[id]||=node(),querySelector:()=>node(),querySelectorAll:()=>[],createElement:node,addEventListener:listen};
+  const page=vm.createContext({document,window:{addEventListener:listen,scrollTo(){}},location:{hash:'',replace(){},assign(){}},history:{replaceState(){},pushState(){},back(){}},navigator:{},
+    localStorage:{getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},
+    setTimeout:(fn,ms)=>{timers.set(++seq,{fn,at:clock+ms});return seq;},clearTimeout:id=>timers.delete(id),setInterval:()=>0,clearInterval(){},
+    fetch:async url=>{const path=String(url).replace('/api/v1/','');requests.push(path);if(held)await held;if(down)throw vm.runInContext("new TypeError('offline')",page);
+      const body=path==='session'?{role,buttonPending:false}:path==='configuration'?{activities:[],setupMode:'keep'}:{devices:[]};
+      return {ok:true,status:200,json:async()=>body,text:async()=>''};},
+    AbortController,URL,URLSearchParams,TextEncoder,structuredClone,atob,btoa});
+  const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
+  const advance=async ms=>{const end=clock+ms;for(;;){const due=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!due)break;timers.delete(due[0]);clock=due[1].at;due[1].fn();await settle();}clock=end;};
+  const fire=async type=>{for(const l of listeners)if(l.type===type)l.fn({type});await settle();};
+  const show=async hidden=>{document.hidden=hidden;await fire('visibilitychange');};
+  const sessions=()=>requests.filter(path=>path==='session').length;
+  vm.runInContext(code,page);await settle();
+  let before=sessions();await advance(60000);assert.ok(sessions()>before,name+': a visible page polls');
+
+  await show(true);before=sessions();await advance(600000);await fire('online');
+  assert.equal(sessions(),before,name+': no session requests while hidden');
+  await show(false);assert.equal(sessions(),before+1,name+': one request right after becoming visible');
+  before=sessions();await advance(15000);assert.equal(sessions(),before+1,name+': then the usual pace, with a single timer');
+
+  // A poll still in flight when the page is hidden must not start the timer again when it finishes.
+  let release;held=new Promise(resolve=>release=resolve);before=sessions();await advance(15000);
+  assert.equal(sessions(),before+1,name+': a poll is in flight');
+  await show(true);held=null;release();await settle();before=sessions();await advance(600000);
+  assert.equal(sessions(),before,name+': a poll that finishes while hidden schedules nothing');
+
+  // The same while the hub is unreachable (the faster retry), or an approval is awaited.
+  await show(false);if(name==='go.js')down=true;else role='pending';
+  await advance(60000);await show(true);before=sessions();await advance(600000);
+  assert.equal(sessions(),before,name+': retries stop while hidden too');
+  down=false;await show(false);assert.equal(sessions(),before+1,name+': and it asks at once on return');
+
+  // Opened in the background: only the first load asks.
+  timers.clear();listeners.length=0;document.hidden=true;role='control';
+  vm.runInContext(code,vm.createContext({...page}));await settle();before=sessions();await advance(600000);
+  assert.equal(sessions(),before,name+': a page opened hidden does not poll');
+  await show(false);assert.equal(sessions(),before+1,name+': it starts when first looked at');
+}
+console.log('Session polling stops while the page is hidden and resumes with one request on return, in both UIs');

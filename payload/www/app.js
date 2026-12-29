@@ -9,14 +9,25 @@ const writeLocal = (key, value) => {try{localStorage.setItem(key,value);}catch{}
 document.documentElement.dataset.theme = readLocal('harmony-theme','system');
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 function notice(message, error=false) { $('notice').textContent=message; $('notice').hidden=!message; $('notice').dataset.error=String(error); }
-function connection(online) {state.online=online;$('connection').textContent=online?'Connected':'Disconnected';$('connection').dataset.state=online?'online':'offline';if(!online)stopHold(false);}
+function connection(online) {state.online=online;$('connection').textContent=online?'Connected':'Disconnected';$('connection').dataset.state=online?'online':'offline';if(!online){stopHold(false,true);dropVolumeQueue();}}
 async function api(path, body) {
   const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),path==='commands/learn'?25000:12000);
   try {
-    const response=await fetch('/api/v1/'+path,{credentials:'same-origin',cache:'no-store',signal:controller.signal,
-      method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Harmony-CSRF':state.session?.csrf||''}:{},body:body?JSON.stringify(body):undefined});
-    const result=await response.json(); connection(true);
-    if(!response.ok || result.ok===false) {if(response.status===401){state.session=null;stopHold(false);}throw Error(result.error||`Request failed (${response.status})`);}
+    const attempt=async()=>{
+      const response=await fetch('/api/v1/'+path,{credentials:'same-origin',cache:'no-store',signal:controller.signal,
+        method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Harmony-CSRF':state.session?.csrf||''}:{},body:body?JSON.stringify(body):undefined});
+      const result=await response.json().catch(error=>{
+        if(error.name!=='SyntaxError')throw error;
+        // The hub turns requests away in plain text when all its workers are taken.
+        if(response.status===503||response.status===413)connection(true);
+        throw Object.assign(Error(response.status===503?'The hub is busy. Try again.':`Request failed (${response.status})`),{status:response.status});
+      });
+      return {response,result};
+    };
+    // A GET only reads, so it gets one more try after a network error. A POST is never sent again: the hub may have acted on it.
+    const {response,result}=await attempt().catch(error=>{if(body||!(error instanceof TypeError))throw error;return attempt();});
+    connection(true);
+    if(!response.ok || result.ok===false) {if(response.status===401){state.session=null;stopHold(false,true);dropVolumeQueue();}throw Object.assign(Error(result.error||`Request failed (${response.status})`),{status:response.status});}
     return result;
   } catch(error) {if(error.name==='AbortError'||error instanceof TypeError)connection(false);throw error;}
   finally {clearTimeout(timeout);}
@@ -153,14 +164,34 @@ async function tap(button) {
   try {notice('Sending...');const op=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:device.transport,mode:'tap'});const result=await operation(op.id);notice(result.state==='completed'?'Sent to the hub.':'Command cancelled.');}
   catch(error){notice(error.message,true);}
 }
+// Quick volume-key presses wait their turn and are sent one at a time, each once its predecessor has finished.
+// Nothing may reach the hub late: any failure, or the hub going offline, drops everything still waiting, and a
+// press that waited longer than VOLUME_LATE_MS behind a slow one is dropped too. A press is never sent twice.
+const VOLUME_WAITING = 5, VOLUME_LATE_MS = 3000;
+const volumeQueue = [];
+let volumeSending = false;
+function dropVolumeQueue() {volumeQueue.length=0;}
+async function sendVolume(press) {
+  if(volumeQueue.length<VOLUME_WAITING)volumeQueue.push({press,at:Date.now()});
+  if(volumeSending)return;
+  volumeSending=true;
+  try {
+    while(volumeQueue.length) {
+      const {press:next,at}=volumeQueue.shift();
+      if(Date.now()-at>VOLUME_LATE_MS)continue;
+      const op=await api('commands/send',next), result=await operation(op.id);
+      if(result.state!=='completed')dropVolumeQueue();
+    }
+  } catch(error) {dropVolumeQueue();notice(error.message,true);}
+  finally {volumeSending=false;}
+}
 // Hardware volume-key support for the Android WebView wrapper (foreground
 // only - see that app's MainActivity.onKeyDown). Resolves the current
 // device/activity's volumeup/volumedown slot the same way remoteButton()
-// does (via the shared resolveSlotCommand), then sends through the same
-// path tap() uses.
-let hardwareVolumeBusy = false;
+// does (via the shared resolveSlotCommand), then sends through
+// sendVolume() above.
 window.harmonyHardwareVolume = function(direction) {
-  if (!state.online || !state.config || !state.devices.length || hardwareVolumeBusy) return;
+  if (!state.online || !state.config || !state.devices.length) return;
   const slot = direction === 'up' ? 'volumeup' : 'volumedown';
   const [key,,,aliases] = controls.find(c => c[0] === slot);
   const activity = activeActivity();
@@ -190,18 +221,50 @@ window.harmonyHardwareVolume = function(direction) {
     deviceId = device.id; command = resolved.name;
   }
   const device = state.devices.find(d => d.id === deviceId);
-  hardwareVolumeBusy = true;
-  api('commands/send', {deviceId, command, transport: device?.transport || 'ir', mode: 'tap'})
-    .then(op => operation(op.id))
-    .catch(error => notice(error.message, true))
-    .finally(() => { hardwareVolumeBusy = false; });
+  sendVolume({deviceId, command, transport: device?.transport || 'ir', mode: 'tap'});
 };
-function stopHold(tapOnRelease=false) {
+// `lost`: api() found the hub gone (or this browser signed out) while the button was still down.
+function stopHold(tapOnRelease=false,lost=false) {
   const hold=state.hold;if(!hold)return;
-  state.hold=null;hold.stopped=true;clearTimeout(hold.timer);clearInterval(hold.renew);
+  state.hold=null;hold.stopped=true;hold.lost=lost;clearTimeout(hold.timer);clearInterval(hold.renew);
   hold.button.classList.remove('is-held');hold.button.setAttribute('aria-pressed','false');
-  if(hold.id)api('operations',{id:hold.id,action:'cancel'}).catch(()=>{});
+  // The cancel reply carries the operation too, so a send that failed just before the release is still reported.
+  if(hold.id)api('operations',{id:hold.id,action:'cancel'}).then(op=>{if(!hold.reported)holdOutcome(op);},error=>{if(!hold.reported)notice(error.message,true);});
   else if(tapOnRelease&&!hold.started)tap(hold.button);
+}
+// Says how a hold ended, unless the next one is already under way.
+function holdOutcome(op) {
+  if(state.hold)return;
+  if(op.state==='failed')notice(op.result?.error||'The hub could not send this command.',true);
+  else notice('Transmission stopped.');
+}
+// The hub ended this hold itself (30 s limit, failed send, lost lease): nothing is left to cancel.
+function finishHold(hold) {hold.id=null;stopHold(false);}
+function failHold(hold,message) {hold.reported=true;if(!hold.stopped)stopHold(false);notice(message,true);}
+// The hub drops a hold 1.2 s after the last keepalive it handled. A quick hub gets one every 250 ms. While a reply is
+// outstanding the next one goes out after 750 ms, and never more than four wait, so a hub that answers up to about
+// 3 s late keeps the lease without a growing queue. The replies carry the operation's state, so nothing else polls during a hold.
+const KEEPALIVE_MS = 250, KEEPALIVE_SLOW_MS = 750, KEEPALIVE_WAITING = 4, HOLD_LIMIT_MS = 45000;
+async function renewHold(hold) {
+  const now=Date.now(), id=hold.id;
+  if(now-hold.queuedAt>=HOLD_LIMIT_MS)return failHold(hold,'Operation timed out and was cancelled.');
+  // Half a tick of slack, so a timer that fires slightly early does not skip a turn.
+  if(hold.waiting>=KEEPALIVE_WAITING||(hold.waiting&&now-hold.renewedAt<KEEPALIVE_SLOW_MS-KEEPALIVE_MS/2))return;
+  hold.waiting++;hold.renewedAt=now;
+  try {
+    const op=await api('operations',{id,action:'keepalive'});
+    if(!hold.stopped&&['failed','cancelled','completed'].includes(op.state)){finishHold(hold);holdOutcome(op);}
+  } catch(error) {
+    if(hold.reported||(hold.stopped&&(!hold.lost||error.status===409)))return;  // a late reply: the end has been dealt with
+    if(error.status!==409)return failHold(hold,error.message);
+    // The hub refuses to renew an operation that is over, without saying how it ended: read that once.
+    finishHold(hold);
+    try {holdOutcome(await api('operations?id='+encodeURIComponent(id)));}catch(failure){notice(failure.message,true);}
+  } finally {
+    hold.waiting--;
+    // A slow reply may have held the next keepalive back: send that now rather than at the next tick.
+    if(!hold.stopped&&Date.now()-hold.renewedAt>=KEEPALIVE_SLOW_MS)renewHold(hold);
+  }
 }
 function beginHold(button,pointerId=null) {
   stopHold(false);if(!state.online)return;
@@ -215,8 +278,7 @@ function beginHold(button,pointerId=null) {
       const queued=await api('commands/send',{deviceId:device.id,command:button.dataset.command,transport:'ir',mode:'hold'});hold.id=queued.id;
       if(hold.stopped){await api('operations',{id:hold.id,action:'cancel'});return;}
       notice('Sending while held...');
-      hold.renew=setInterval(()=>api('operations',{id:hold.id,action:'keepalive'}).catch(error=>{stopHold(false);notice(error.message,true);}),250);
-      await operation(hold.id);if(state.hold===hold)stopHold(false);notice('Transmission stopped.');
+      hold.waiting=0;hold.queuedAt=Date.now();hold.renew=setInterval(()=>renewHold(hold),KEEPALIVE_MS);
     }catch(error){if(state.hold===hold)stopHold(false);notice(error.message,true);}
   },300);
 }
@@ -795,11 +857,14 @@ async function onboarding() {
   mount('<div class="editor"><h2>Your local setup</h2><div class="choice-list"><button data-mode="keep" class="primary">Keep existing setup</button><button data-mode="restore">Restore backup</button><button disabled>Start fresh: blank-hub verification pending</button></div><p>Existing handheld configurations stay intact. Unsupported native activities remain available as their original configuration.</p></div>');
   $('content').querySelectorAll('[data-mode]').forEach(button=>button.onclick=async()=>{try{await mutate('setup',{mode:button.dataset.mode});show(button.dataset.mode==='restore'?'settings':'remote');}catch(error){notice(error.message,true);}});
 }
-let sessionTimer;
+let sessionTimer, booting=0;
+// A hidden page stops asking the hub about the session; it asks again as soon as it is visible.
+function schedulePoll(delay=state.session?.role==='pending'||state.session?.buttonPending?1500:15000) {clearTimeout(sessionTimer);if(!document.hidden)sessionTimer=setTimeout(pollSession,delay);}
 async function boot() {
+  booting++;
   try {
     const session=await api('session');state.session=session;
-    clearTimeout(sessionTimer);sessionTimer=setTimeout(pollSession,session.role==='pending'||session.buttonPending?1500:15000);
+    schedulePoll();
     if(['unpaired','pending'].includes(session.role)||session.buttonPending) {
       state.config=null;$('navigation').hidden=true;$('title').textContent='Harmony Hub';
       if(session.role==='pending'||session.buttonPending){
@@ -811,6 +876,7 @@ async function boot() {
     state.config=await api('configuration');await loadDevices();$('navigation').hidden=false;
     if(owner()&&state.config.setupMode==='unselected')await onboarding();else show(location.hash.slice(1)||'remote');
   }catch(error){notice(error.message,true);$('content').setAttribute('aria-busy','false');}
+  finally {booting--;}
 }
 document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]');if(!button)return;
@@ -848,6 +914,7 @@ document.addEventListener('click',async event=>{
 });
 window.addEventListener('hashchange',()=>{const view=location.hash.slice(1);if(state.config&&['remote','devices','activities','settings'].includes(view))show(view);});
 $('connection').addEventListener('click',()=>boot());
-async function pollSession(){try{const session=await api('session');if(!state.session||session.role!==state.session.role||session.buttonPending!==state.session.buttonPending){await boot();}else if(owner()&&state.view==='settings')renderMqttStatus(await api('integrations/mqtt'));}catch{if($('mqtt-status'))$('mqtt-status').textContent='MQTT connection status unavailable';}finally{clearTimeout(sessionTimer);sessionTimer=setTimeout(pollSession,state.session?.role==='pending'||state.session?.buttonPending?1500:15000);}}
-sessionTimer=setTimeout(pollSession,1500);
+async function pollSession(){try{const session=await api('session');if(booting)return;if(!state.session||session.role!==state.session.role||session.buttonPending!==state.session.buttonPending){await boot();}else if(owner()&&state.view==='settings')renderMqttStatus(await api('integrations/mqtt'));}catch{if($('mqtt-status'))$('mqtt-status').textContent='MQTT connection status unavailable';}finally{schedulePoll();}}
+document.addEventListener('visibilitychange',()=>{clearTimeout(sessionTimer);if(!document.hidden)pollSession();});
+schedulePoll(1500);
 boot();

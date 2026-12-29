@@ -9,30 +9,55 @@ const goSource=fs.readFileSync(new URL('../payload/www/go.js',import.meta.url),'
 new vm.Script(goSource);
 const commandCode={'app.js':source.slice(source.indexOf('async function tap('),source.indexOf('function drawer()')),
   'go.js':goSource.slice(goSource.indexOf('async function tap('),goSource.indexOf('// --- end command sending ---'))};
-let code;
+// Each file's real api() and operation(), so a scenario meets the errors that file really throws.
+const cut=(text,from,to)=>{const a=text.indexOf(from),b=text.indexOf(to,a);assert.ok(a>=0&&b>a,from);return text.slice(a,b);};
+const apiCode={'app.js':cut(source,'async function api(','function mount(')+cut(source,'async function operation(','async function tap('),
+  'go.js':cut(goSource,'const TIMEOUT_MESSAGE','async function loadDevices(')};
+let code,file;
 // window.harmonyHardwareVolume() chains a .then()/.catch()/.finally() onto
 // its api() call rather than being itself async/awaited, so tests that
 // drive it need to drain enough queued microtasks for that whole chain to
 // settle before asserting on its side effects.
 async function flushMicrotasks(){for(let i=0;i<20;i++)await Promise.resolve();}
-function setup({delayQueue=false}={}){
-  let now=0, sequence=0, failRenew=false, queue, finish;
-  const notices=[], timers=new Map(), calls=[], handlers={}, globals={}, state={online:true,hold:null,devices:[{id:'tv',transport:'ir'}]};
+// The page runs against a stand-in hub that answers as local_api.h does: a keepalive returns the operation while it is
+// unfinished and 409 after that; cancel always returns the operation as it was. `latency` delays every keepalive's reply.
+function setup({delayQueue=false,latency=0}={}){
+  let now=0, sequence=0, failRenew=false, queue, waiting=0;
+  const hub={state:'running',result:undefined,terminalReply:false,reply:null,mostWaiting:0,renewedAt:[]};
+  const notices=[], timers=new Map(), calls=[], handlers={}, globals={}, state={session:{csrf:'t'},online:true,hold:null,devices:[{id:'tv',transport:'ir'}]};
   const button={dataset:{device:'tv',command:'VolumeUp'},classList:{add(){},remove(){}},setAttribute(){},setPointerCapture(){},
     getBoundingClientRect:()=>({left:0,top:0,right:60,bottom:60}),addEventListener:(name,fn)=>handlers[name]=fn};
   const schedule=(fn,ms,repeat=false)=>{timers.set(++sequence,{fn,at:now+ms,ms,repeat});return sequence;};
   const surface={hidden:false,addEventListener:(name,fn)=>globals[name]=fn};
-  const context=vm.createContext({state,Date:{now:()=>now},notice:(text,error)=>notices.push({text,error:!!error}),ensureOnline:async()=>state.online,OFFLINE_NOTICE:'offline',root:{querySelectorAll:()=>[button]},window:surface,document:surface,
+  const done=()=>['completed','failed','cancelled'].includes(hub.state);
+  const answer=(status,body)=>({ok:status<400,status,json:async()=>typeof body==='string'?vm.runInContext(`JSON.parse(${JSON.stringify(body)})`,context):structuredClone(body)});
+  const offline=()=>vm.runInContext("new TypeError('offline')",context);
+  const context=vm.createContext({state,Date:{now:()=>now},AbortController,notice:(text,error)=>notices.push({text,error:!!error}),ensureOnline:async()=>state.online,OFFLINE_NOTICE:'offline',root:{querySelectorAll:()=>[button]},window:surface,document:surface,
     setTimeout:(fn,ms)=>schedule(fn,ms),clearTimeout:id=>timers.delete(id),
     setInterval:(fn,ms)=>schedule(fn,ms,true),clearInterval:id=>timers.delete(id),
-    api:async(path,body)=>{
-      calls.push({path,...body});
-      if(body.action==='keepalive'&&failRenew)throw Error('offline');
-      if(body.mode==='hold'&&delayQueue)return new Promise(resolve=>queue=resolve);
-      return {id:'operation-1'};
-    },operation:()=>new Promise((resolve,reject)=>finish={resolve,reject})});
-  vm.runInContext(code+'\nbindCommands(root);',context);
-  const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+    fetch:async(url,options)=>{
+      const path=url.replace('/api/v1/',''), body=options.body?JSON.parse(options.body):undefined;
+      calls.push({path,at:now,...body});
+      if(path==='commands/send'){
+        if(body.mode==='hold'&&delayQueue)await new Promise(resolve=>queue=resolve);
+        return answer(202,{id:'operation-1',state:'queued'});
+      }
+      if(body?.action==='keepalive'){
+        hub.mostWaiting=Math.max(hub.mostWaiting,++waiting);
+        try {
+          if(latency)await new Promise(resolve=>schedule(resolve,latency));
+          if(failRenew)throw offline();
+          if(hub.reply)return answer(...hub.reply);
+          if(done()&&!hub.terminalReply)return answer(409,{ok:false,error:'Operation is already stopped or action is invalid.'});
+          hub.renewedAt.push(now);
+        } finally {waiting--;}
+      }
+      return answer(200,{id:'operation-1',state:hub.state,result:hub.result});
+    }});
+  // connection() as each file has it, less the drawing: only app.js stops a hold when the hub is gone.
+  vm.runInContext(`const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    function connection(online){state.online=online;${file==='app.js'?'if(!online)stopHold(false,true);':''}}`+apiCode[file]+code+'\nbindCommands(root);',context);
+  const flush=async()=>{for(let i=0;i<60;i++)await Promise.resolve();};
   async function advance(ms){
     const end=now+ms;
     while(true){
@@ -45,13 +70,14 @@ function setup({delayQueue=false}={}){
     now=end;await flush();
   }
   function event(type,props={}){handlers[type]?.({button:0,pointerId:1,key:'Enter',repeat:false,clientX:30,clientY:30,preventDefault(){},...props});}
-  return {event,advance,flush,calls,notices,state,timers,surface,
+  return {event,advance,flush,calls,notices,state,timers,surface,hub,
     surfaceEvent:type=>globals[type]?.(),failRenew:()=>failRenew=true,
-    finish:async(error=false)=>{error?finish.reject(Error('failed')):finish.resolve({state:'completed'});await flush();},
-    queued:async()=>{queue({id:'operation-1'});await flush();}};
+    // The hub ends the operation; the page finds out from its next request.
+    finish:async(error=false)=>{hub.state=error?'failed':'completed';hub.result=error?{ok:false,error:'IR send failed'}:{ok:true};await advance(250);},
+    queued:async()=>{queue();await flush();}};
 }
 for(const [name,source] of Object.entries(commandCode)){
-code=source;
+code=source;file=name;
 let t=setup();t.event('pointerdown');await t.advance(100);t.event('pointerup');t.event('click');await t.flush();
 assert.equal(t.calls.filter(c=>c.path==='commands/send').length,1);
 assert.equal(t.calls[0].mode,'tap');
@@ -101,6 +127,52 @@ t=setup();t.state.online=false;t.event('pointerdown');await t.advance(1000);t.ev
 assert.equal(t.calls.length,0);
 t=setup();t.event('pointerdown');t.event('pointermove',{clientX:100});await t.advance(1000);
 assert.equal(t.calls.length,0);
+const renewals=t=>t.calls.filter(c=>c.action==='keepalive'), cancels=t=>t.calls.filter(c=>c.action==='cancel'), reads=t=>t.calls.filter(c=>c.path.startsWith('operations?'));
+const lastNotice=t=>t.notices.filter(n=>n.text).at(-1), stoppedNotice=name==='app.js'?{text:'Transmission stopped.',error:false}:undefined;
+const FAILED={text:'IR send failed',error:true};
+const held=async options=>{const t=setup(options);t.event('pointerdown');await t.advance(300);return t;};
+// A hold sends keepalives and nothing else.
+t=await held();await t.advance(5000);
+assert.equal(renewals(t).length,20);assert.equal(reads(t).length,0,'no separate polling during a hold');assert.equal(t.calls.length,21);
+t.event('pointerup');await t.flush();assert.deepEqual(lastNotice(t),stoppedNotice);assert.equal(cancels(t).length,1);
+// The hub ends the hold: the next keepalive gets 409, and one read says how it ended.
+for(const [state,expected] of [['completed',stoppedNotice],['cancelled',stoppedNotice],['failed',FAILED]]){
+  for(const terminalReply of [false,true]){
+    t=await held();await t.advance(1000);
+    Object.assign(t.hub,{state,terminalReply,result:state==='failed'?{ok:false,error:'IR send failed'}:undefined});
+    await t.advance(250);
+    assert.equal(t.state.hold,null,state+' ends the hold');assert.deepEqual(lastNotice(t),expected,state);
+    assert.equal(reads(t).length,terminalReply?0:1);assert.equal(cancels(t).length,0,'nothing is left to cancel');
+    const count=t.calls.length;t.event('pointerup');t.event('click');await t.advance(3000);
+    assert.equal(t.calls.length,count,'nothing is sent after the end');assert.equal(t.timers.size,0);
+  }
+}
+// A send that failed just before the release is still reported, from the cancel's reply.
+t=await held();Object.assign(t.hub,{state:'failed',result:{ok:false,error:'IR send failed'}});t.event('pointerup');await t.flush();
+assert.deepEqual(lastNotice(t),FAILED);assert.equal(cancels(t).length,1);
+// A slow hub: few keepalives wait, and it still handles one within every 1.2 s.
+for(const [latency,most] of [[200,1],[400,1],[700,1],[1000,2],[2000,3],[3000,4]]){
+  t=await held({latency});await t.advance(12000);
+  assert.ok(t.state.hold,latency+' ms: still held');assert.ok(t.hub.mostWaiting<=most,`${latency} ms: ${t.hub.mostWaiting} waiting`);
+  assert.ok(t.hub.renewedAt.length>8);
+  t.hub.renewedAt.slice(1).forEach((at,i)=>assert.ok(at-t.hub.renewedAt[i]<=1200,`${latency} ms: lease renewed`));
+}
+// Late answers to the last hold's keepalives leave the next hold alone.
+t=await held({latency:1000});await t.advance(600);t.event('pointerup');await t.flush();
+t.event('pointerdown');await t.advance(300);const next=t.state.hold;t.hub.reply=[409,{ok:false,error:'late'}];
+await t.advance(600);t.hub.reply=null;await t.advance(500);
+assert.equal(t.state.hold,next);assert.equal(cancels(t).length,1);assert.ok(!t.notices.some(n=>n.error));
+// Any other refusal, or no answer, ends the hold with its reason. Nothing is sent again.
+t=await held();t.hub.reply=[503,'Hub is busy. Try again.\n'];await t.advance(3000);
+assert.equal(t.state.hold,null);assert.equal(renewals(t).length,1);assert.equal(cancels(t).length,1);
+assert.deepEqual(lastNotice(t),{text:'The hub is busy. Try again.',error:true});
+t=await held();t.failRenew();await t.advance(3000);
+assert.equal(renewals(t).length,1);assert.equal(cancels(t).length,1);assert.equal(lastNotice(t).error,true);assert.equal(t.timers.size,0);
+// An operation the hub never finishes is cancelled after 45 s, as it was by operation().
+t=await held();await t.advance(46000);
+assert.equal(t.state.hold,null);assert.equal(cancels(t).length,1);assert.deepEqual(lastNotice(t),{text:'Operation timed out and was cancelled.',error:true});
+assert.equal(t.calls.filter(c=>c.path==='commands/send').length,1);
+console.log(name+': keepalives alone follow a hold, and a slow hub is not flooded');
 console.log(name+': hold renewal failure, queued-release race, hidden pages, completion/failure and offline controls passed');
 }
 
@@ -162,6 +234,65 @@ vm.runInContext('window.harmonyHardwareVolume("up")',staleContext);
 await flushMicrotasks();
 assert.equal(staleCalls.length,1);assert.equal(staleCalls[0].deviceId,'tv');
 console.log('Hardware volume key skips a screen cell with a deleted device and uses the next matching one');
+// ---- Quick volume-key presses, against each file's real connection(), api() and operation() ----
+const volumePress={'app.js':volumeCode,
+  'go.js':cut(goSource,'const CONTROLS =','\n}\n')+'\n}\nconst activeActivity=()=>state.config.activities[0];\n'+cut(goSource,'const VOLUME_WAITING','function bindKeyboard(')};
+const connectionCode={'app.js':cut(source,'function connection(','async function api('),'go.js':cut(goSource,'function connection(','// Remotes hide')};
+for(const file of ['app.js','go.js']){
+  const start=()=>{
+    let now=0;const posts=[],notices=[],waiting=[],element={dataset:{},setAttribute(){}};
+    const step={send:null,op:{state:'completed'}};
+    const answer=(status,body)=>({ok:status<400,status,json:async()=>structuredClone(body)});
+    const context=vm.createContext({state:{session:{csrf:'t'},online:true,config:{activities:[{id:'watch',steps:[],screen:{cells:[{deviceId:'tv',command:'VolumeUp'},{deviceId:'tv',command:'VolumeDown'}]}}]},
+        devices:[{id:'tv',transport:'ir',commands:[{name:'VolumeUp'},{name:'VolumeDown'}]}]},
+      window:{},$:()=>element,readLocal:()=>'watch',escape:String,icon:()=>'',stopHold(){},sleep:async()=>{},CONNECTION_LABEL:{},OFFLINE_NOTICE:'offline',
+      ensureOnline:async()=>false,parseRoute:()=>({name:'activity',params:['watch']}),location:{hash:''},Date:{now:()=>now},AbortController,setTimeout:()=>0,clearTimeout(){},
+      notice:(text,error)=>notices.push({text,error:!!error}),
+      fetch:async(url,options)=>{
+        if(options.method==='GET')return url.endsWith('/session')?step.session():answer(200,step.op);
+        posts.push(JSON.parse(options.body).command);
+        await new Promise(resolve=>waiting.push(resolve));   // each send stays in flight until the test answers it
+        return step.send?step.send():answer(202,{id:'op-1'});
+      }});
+    vm.runInContext(connectionCode[file]+apiCode[file]+volumePress[file],context);
+    const flush=async()=>{for(let i=0;i<60;i++)await Promise.resolve();};
+    return {posts,notices,step,answer,flush,context,wait:ms=>{now+=ms;},press:direction=>vm.runInContext(`window.harmonyHardwareVolume('${direction}')`,context),
+      next:async()=>{waiting.shift()?.();await flush();},error:(name)=>()=>{throw name==='TypeError'?vm.runInContext("new TypeError('offline')",context):Object.assign(Error('aborted'),{name});}};
+  };
+  // Three quick presses: three commands, in order, one at a time.
+  let v=start();v.press('up');v.press('up');v.press('down');await v.flush();
+  assert.deepEqual(v.posts,['VolumeUp'],file+': one in flight at a time');
+  await v.next();assert.equal(v.posts.length,2);await v.next();await v.next();
+  assert.deepEqual(v.posts,['VolumeUp','VolumeUp','VolumeDown'],file+': three quick presses send three commands');
+  assert.deepEqual(v.notices,[]);
+  // One in flight and five waiting is the most.
+  v=start();for(let i=0;i<20;i++)v.press('up');for(let i=0;i<20;i++){await v.flush();await v.next();}
+  assert.equal(v.posts.length,6,file+': the queue is capped');
+  // Any failure drops what waits, sends nothing again, says so once, and the next press works.
+  for(const [what,fail] of [['network error',v=>v.step.send=v.error('TypeError')],['timeout',v=>v.step.send=v.error('AbortError')],
+      ['busy hub',v=>v.step.send=()=>v.answer(503,{ok:false,error:'busy'})],['signed out',v=>v.step.send=()=>v.answer(401,{ok:false,error:'no'})],
+      ['failed send',v=>v.step.op={state:'failed',result:{error:'IR send failed'}}]]){
+    v=start();fail(v);for(let i=0;i<4;i++)v.press('up');await v.flush();await v.next();await v.next();
+    assert.equal(v.posts.length,1,`${file}: ${what} clears the queue`);
+    assert.equal(v.notices.length,1);assert.equal(v.notices[0].error,true);
+    v.step.send=null;v.step.op={state:'completed'};v.context.state.online=true;
+    v.press('down');await v.flush();await v.next();
+    assert.deepEqual(v.posts,['VolumeUp','VolumeDown'],`${file}: only the new press is sent after a ${what}`);
+  }
+  // A cancelled command is not a success either.
+  v=start();v.step.op={state:'cancelled'};v.press('up');v.press('up');await v.flush();await v.next();await v.next();
+  assert.equal(v.posts.length,1,file+': a cancelled command clears the queue');
+  // Another request finds the hub gone while a press is in flight; that press then succeeds and the hub is back.
+  v=start();v.press('up');v.press('up');v.press('up');await v.flush();
+  v.step.session=v.error('TypeError');await vm.runInContext("api('session').catch(()=>{})",v.context);
+  assert.equal(v.context.state.online,false);v.press('up');
+  await v.next();await v.next();assert.equal(v.context.state.online,true);
+  assert.equal(v.posts.length,1,file+': going offline clears the queue, and presses made offline are not kept');
+  // A press stuck behind a slow one is not sent long after it was made; one made since is.
+  v=start();v.press('up');v.press('up');await v.flush();v.wait(3001);v.press('down');await v.next();await v.next();
+  assert.deepEqual(v.posts,['VolumeUp','VolumeDown'],file+': a press that waited too long is dropped');
+}
+console.log('Quick volume presses are queued in order and capped; errors, going offline and long waits drop them');
 vm.runInContext("state.config.activities=[];state.devices[0].commands=[{name:'Vol_dn'},{name:'Ch_next'},{name:'Ch_prev'}]",remote);
 for(const [slot,command] of [['volumedown','Vol_dn'],['channelup','Ch_next'],['channeldown','Ch_prev']]){
   assert.match(vm.runInContext(`remoteButton('${slot}',activeDevice())`,remote),new RegExp(`data-command="${command}"`));
@@ -503,3 +634,32 @@ for(const failRefresh of [false,true]){
   assert.ok(!saveCalls.some(c=>c.path==='commands/send'),'saving never transmits');
 }
 console.log('Single-save setup, double-submit suppression and refresh-failure handling passed');
+
+// The original UI's api(): the hub's plain-text "busy" reply is put in words, and nothing is sent again.
+{
+  let sent=0,online=null;
+  const context=vm.createContext({state:{session:{csrf:'t'}},AbortController,setTimeout:()=>0,clearTimeout(){},connection:value=>online=value,stopHold(){},
+    fetch:async()=>{sent++;return new Response('Hub is busy. Try again.\n',{status:503,headers:{'Content-Type':'text/plain'}});}});
+  vm.runInContext(source.slice(source.indexOf('async function api('),source.indexOf('function mount(')),context);
+  await assert.rejects(()=>vm.runInContext("api('commands/send',{})",context),{message:'The hub is busy. Try again.'});
+  assert.equal(sent,1);assert.equal(online,true);
+}
+console.log('A plain-text busy reply is reported in words by the original UI');
+
+// The original UI's api(): a GET is sent once more after a network error; a POST never is.
+{
+  let sent=[],failures=0,online=[],stopped=0;
+  const context=vm.createContext({state:{session:{csrf:'t'}},AbortController,setTimeout:()=>0,clearTimeout(){},connection:value=>online.push(value),stopHold(){stopped++;},
+    fetch:async(url,options)=>{sent.push(options.method);if(sent.length<=failures)throw vm.runInContext("new TypeError('offline')",context);return new Response('{"devices":[]}');}});
+  vm.runInContext(source.slice(source.indexOf('async function api('),source.indexOf('function mount(')),context);
+  const run=async(call,fail)=>{sent=[];online=[];failures=fail;return vm.runInContext(call,context);};
+  await run("api('devices')",1);
+  assert.deepEqual(sent,['GET','GET']);assert.deepEqual(online,[true],'a retry that works never shows as offline');
+  await assert.rejects(()=>run("api('devices')",2),{name:'TypeError'});
+  assert.deepEqual(sent,['GET','GET'],'only one retry');assert.deepEqual(online,[false]);
+  for(const path of ['commands/send','activities/run','operations','commands/learn']){
+    await assert.rejects(()=>run(`api('${path}',{})`,1),{name:'TypeError'});
+    assert.deepEqual(sent,['POST'],path+' is not sent again');assert.deepEqual(online,[false]);
+  }
+}
+console.log('The original UI retries a GET once after a network error, never a POST');
