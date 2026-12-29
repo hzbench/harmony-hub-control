@@ -142,6 +142,105 @@ def check_resources(request, cookie, csrf, resources):
     print("Stock resources: exact IDs, JSON formatting/escapes, preserved fields, CRUD/import, malformed files and storage limits passed")
 
 
+def check_wifi_log(binary, base, local, ops, network_status):
+    """The Wi-Fi history, driven by the stand-in wpa_cli: events, reasons, restarts, and how much is written to flash."""
+    saved, live, events_file, calls = local / "wifi-log.json", ops / "wifi-log", base / "wpa-events", base / "wpa-calls.txt"
+    lost = "<3>CTRL-EVENT-DISCONNECTED bssid=aa:bb:cc:dd:ee:ff reason=%s"
+    back = "<3>CTRL-EVENT-CONNECTED - Connection to aa:bb:cc:dd:ee:ff completed (reauth) [id=0 id_str=]"
+    writes = set()
+
+    def wait(check, what, timeout=10):
+        deadline = time.time() + timeout
+        while not check():
+            assert time.time() < deadline, (what, live.read_text() if live.exists() else None)
+            time.sleep(.01)
+
+    def note_write():
+        if saved.exists():
+            st = saved.stat(); writes.add((st.st_ino, st.st_mtime_ns))
+
+    def events(): return json.loads(live.read_text())["events"] if live.exists() else []
+    def last(): return (events() or [{"event": ""}])[-1]
+    def status(state): (base / "wpa-status.next").write_text(f"wpa_state={state}\n" if state else ""); (base / "wpa-status.next").rename(base / "wpa-status.txt")
+    def polls(): return len(calls.read_text().splitlines()) if calls.exists() else 0
+    def polled(n): start = polls(); wait(lambda: polls() >= start + n, "wpa_cli status is asked")
+    def say(line):
+        os.write(events_fd, (line + "\n").encode())
+
+    def reading(): return subprocess.run(["pgrep", "-f", f"cat {events_file}"], stdout=subprocess.DEVNULL).returncode == 0
+
+    def start():
+        process = subprocess.Popen([binary, "--wifi-log"], start_new_session=True)
+        wait(reading, "wpa_cli runs")
+        return process
+
+    def stop(process, how=signal.SIGTERM):
+        process.send_signal(how); process.wait(timeout=5)
+        wait(lambda: not reading(), "wpa_cli ends with the monitor")
+
+    assert network_status()["events"] == [] and "reconnects" not in network_status() and "signalDbm" not in network_status()
+    os.mkfifo(events_file); events_fd = os.open(events_file, os.O_RDWR)  # held open, so the stand-in keeps waiting for more
+    (base / "wireless").write_text("Inter-| sta-|   Quality        |   Discarded packets\n face | tus | link level noise |  nwid  crypt\n"
+                                   "  ath0: 0000   39.  -71.  -95.       0      0\n")
+    status("COMPLETED")
+    process = start()
+    try:
+        wait(lambda: last()["event"] == "up", "the first connection")
+        assert [e["event"] for e in events()] == ["start", "up"] and "seconds" not in last()
+        assert network_status()["reconnects"] == 0, "the first connection after a start is not a reconnect"
+        assert subprocess.run([binary, "--wifi-log"], timeout=5).returncode == 1, "a second monitor does not run"
+
+        # A drop with its reason, long before a poll would notice; the poll then has nothing to add.
+        polled(2); say(lost % "4"); status("SCANNING"); wait(lambda: last()["event"] == "down", "the drop")
+        assert (last()["reason"], last()["signalDbm"], "local" in last()) == (4, -71, False), last()
+        polled(4); assert len(events()) == 3
+        say(back); status("COMPLETED"); wait(lambda: last()["event"] == "up", "the return"); assert 0 <= last()["seconds"] < 10
+        net = network_status()
+        assert (net["reconnects"], net["signalDbm"], net["quality"]) == (1, -71, 39) and net["reconnectsSince"] > 0 and net["events"] == events()
+        assert saved.read_text() == live.read_text(), "a normal drop is in flash at once"
+
+        # Nothing changes: many polls, no write to flash or to the live copy.
+        before = saved.stat().st_mtime_ns, saved.stat().st_ino, live.stat().st_mtime_ns
+        polled(10); say("<2>CTRL-EVENT-SCAN-RESULTS "); status("4WAY_HANDSHAKE"); polled(5); status("COMPLETED"); polled(3)
+        assert before == (saved.stat().st_mtime_ns, saved.stat().st_ino, live.stat().st_mtime_ns), "a poll must never write"
+
+        # The monitor is killed: it carries on, and a drop it only sees in the status is logged without a reason.
+        stop(process, signal.SIGKILL); process = start()
+        assert len(events()) == 4
+        status("DISCONNECTED"); wait(lambda: last()["event"] == "down", "a drop seen by polling"); assert "reason" not in last()
+        status("COMPLETED"); wait(lambda: last()["event"] == "up", "a return seen by polling"); assert network_status()["reconnects"] == 2
+        # wpa_supplicant no longer answers.
+        status(""); (base / "wpa-status.txt").unlink(); wait(lambda: last()["event"] == "down", "a silent wpa_supplicant"); assert last()["silent"] is True
+        status("COMPLETED"); wait(lambda: last()["event"] == "up", "wpa_supplicant is back")
+
+        # The hub restarts: /tmp is empty, the history and the count stay, and the hub's own disconnect is marked.
+        stop(process); live.unlink(); assert network_status()["reconnects"] == 3, "the saved copy is reported until the monitor runs"
+        process = start(); wait(lambda: last()["event"] == "up", "the connection after a restart")
+        assert [e["event"] for e in events()] == ["start", "up"] + ["down", "up"] * 3 + ["start", "up"] and network_status()["reconnects"] == 3
+        say(lost % "3 locally_generated=1"); say(back); wait(lambda: network_status()["reconnects"] == 4, "a drop too short for any poll")
+        assert (events()[-2]["reason"], events()[-2]["local"]) == (3, True)
+
+        # A link that keeps flapping: the log and the writes to flash are both bounded, and a normal stop saves the rest.
+        note_write(); first = len(writes)
+        for n in range(60):
+            say(lost % "15"); say(back); wait(lambda: json.loads(live.read_text())["reconnects"] == 5 + n, "a flap"); note_write()
+        assert len(events()) == 40 and live.stat().st_size < 8192 and saved.stat().st_size < 8192, live.stat().st_size
+        assert len(writes) - first <= 5, f"60 drops wrote flash {len(writes) - first} times"
+        assert json.loads(saved.read_text())["reconnects"] < 64
+        polled(3); note_write(); assert len(writes) - first <= 5
+        stop(process); assert json.loads(saved.read_text()) == json.loads(live.read_text()) and network_status()["reconnects"] == 64
+
+        # A damaged or oversized file is replaced, never read into memory whole or left to grow.
+        for broken in ["{", "[]", '{"reconnects":-1,"events":[]}', json.dumps({"reconnects": 1, "since": 1, "events": ["x" * 100000]})]:
+            live.unlink(); saved.write_text(broken); assert network_status()["events"] == []
+            process = start(); wait(lambda: last()["event"] == "up", "a fresh log"); assert [e["event"] for e in events()] == ["start", "up"]
+            stop(process); assert saved.stat().st_size < 1024
+    finally:
+        if process.poll() is None: stop(process)
+        os.close(events_fd)
+    print("Wi-Fi log: drops with reason and signal, reconnect count across restarts, no write per poll, 40 events and few flash writes under flapping passed")
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix="harmony-local-") as directory:
         base = Path(directory)
@@ -157,6 +256,14 @@ def run():
             (resources / (name + ".json")).write_text(json.dumps(value))
         (base / "hub_id").write_text("19111956")
         (www / "index.html").write_text("<!doctype html><title>test</title>")
+        # A stand-in wpa_cli: "status" prints a file, and with no command it stays open and prints events as they come.
+        (base / "wpa_cli").write_text(f'''#!/bin/sh
+[ "$1 $2" = "-i ath0" ] || exit 1
+[ "$3" = status ] || {{ echo "Interactive mode"; exec cat '{base}/wpa-events'; }}
+echo status >> '{base}/wpa-calls.txt'
+exec cat '{base}/wpa-status.txt'
+''')
+        (base / "wpa_cli").chmod(0o755)
         defs = {"LOCAL_ROOT": local, "LOCAL_OPS": ops, "LOCAL_WWW": www, "LOCAL_BUTTON_DEVICE": button_path,
                 "DEVICE_LIST": resources / "DeviceList.json", "FUNCTION_LIST": resources / "FunctionList.json",
                 "PROTOCOL_LIST": resources / "ProtocolList.json", "ACTIVITY_LIST": resources / "ActivityList.json",
@@ -164,7 +271,8 @@ def run():
                 "MQTT_CONFIG": base / "mqtt.json", "WPA_CONFIG": base / "wifi.conf", "HUB_ID_FILE": base / "hub_id",
                 "RESOURCE_RELOAD_FLAG": base / "reload", "CODEX_BIN_DIR": base / "absent-helpers",
                 "IR_SEND_LOCK": base / "ir.lock",
-                "LOCAL_WPA_STATUS_CMD": f"cat {base}/wpa-status.txt 2>/dev/null", "LOCAL_UPDATE_STAGE": base / "update", "LOCAL_UPDATE_BACKUP": base / "rollback", "LOCAL_UPDATE_VOLUME": base,
+                "LOCAL_WPA_STATUS_CMD": f"{base}/wpa_cli -i ath0 status 2>/dev/null",
+                "LOCAL_WPA_EVENTS_CMD": f"{base}/wpa_cli -i ath0", "LOCAL_WIRELESS_FILE": base / "wireless", "LOCAL_UPDATE_STAGE": base / "update", "LOCAL_UPDATE_BACKUP": base / "rollback", "LOCAL_UPDATE_VOLUME": base,
                 "LOCAL_CORE_FILE": base / "localcore.lua", "LOCAL_MQTT_FILE": base / "codexmqtt.lua",
                 "LOCAL_INIT_FILE": base / "init.sh", "LOCAL_MAINTENANCE_FILE": base / "maintenance.sh"}
         source = ROOT / "payload/source"
@@ -172,7 +280,8 @@ def run():
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0)); roku_port = probe.getsockname()[1]
         subprocess.run([os.environ.get("CC", "gcc"), "-Os", "-DCJSON_NESTING_LIMIT=32", "-DLOCAL_TEST_NO_REBOOT=1",
-                        f"-DLOCAL_ROKU_PORT={roku_port}", "-DLOCAL_TEST_ROKU_LOOPBACK=1"] +
+                        f"-DLOCAL_ROKU_PORT={roku_port}", "-DLOCAL_TEST_ROKU_LOOPBACK=1",
+                        "-DWIFI_LOG_POLL=0.2", "-DWIFI_LOG_RECHECK=0.1"] +
                        [f'-D{k}="{v}"' for k, v in defs.items()] +
                        [str(source / p) for p in ("codex_webui.c", "vendor/cJSON.c", "vendor/monocypher.c", "vendor/monocypher-ed25519.c")] +
                        ["-o", str(binary)], check=True)
@@ -678,6 +787,7 @@ def run():
             (base / "wpa-status.txt").write_text("")
             assert request("network/status", cookie=cookie)[1]["available"] is False
             print("Wi-Fi status: owner only, the connected network and address, odd bytes made safe, nothing reported when wpa_cli says nothing passed")
+            check_wifi_log(binary, base, local, ops, lambda: request("network/status", cookie=cookie)[1])
             # Valid signature accepted; changed signature/platform/manifest rejected before staging.
             from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
             from cryptography.hazmat.primitives import serialization

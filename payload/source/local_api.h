@@ -929,8 +929,9 @@ static void wpa_field(const char *raw, const char *key, char *out, size_t size) 
         p = strchr(p, '\n'); if (p) p++;
     }
 }
+#include "wifi_log.h"
 /* GET /api/v1/network/status (owner): the Wi-Fi network the hub is on right now, from wpa_supplicant's own status,
-   so the Wi-Fi form is not blind. "available" is false when wpa_cli is missing or reports nothing. */
+   so the Wi-Fi form is not blind, with its signal and the recent drops (wifi_log.h). "available" is false when wpa_cli is missing or reports nothing. */
 static void local_network_status(int fd) {
     char raw[1024], ssid[48], state[32], ip[48]; cJSON *out = cJSON_CreateObject();
     int ran = run_cmd(LOCAL_WPA_STATUS_CMD, raw, sizeof(raw)) == 0;
@@ -938,6 +939,7 @@ static void local_network_status(int fd) {
     wpa_field(raw, "ssid", ssid, sizeof(ssid)); wpa_field(raw, "wpa_state", state, sizeof(state)); wpa_field(raw, "ip_address", ip, sizeof(ip));
     cJSON_AddBoolToObject(out, "ok", 1); cJSON_AddBoolToObject(out, "available", ran && state[0]);
     cJSON_AddStringToObject(out, "ssid", ssid); cJSON_AddStringToObject(out, "state", state); cJSON_AddStringToObject(out, "ip", ip);
+    wifi_log_report(out);
     lj_reply(fd, "200 OK", out); cJSON_Delete(out);
 }
 static void local_wifi(int fd, const struct request *r, const cJSON *body) {

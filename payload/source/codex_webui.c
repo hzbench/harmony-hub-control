@@ -2566,6 +2566,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--sync") == 0) { sync(); return 0; }
     if (argc > 1 && strcmp(argv[1], "--claim-code") == 0) return local_claim_code();
     if (argc > 1 && strcmp(argv[1], "--coordinator") == 0) return local_coordinator();
+    if (argc > 1 && strcmp(argv[1], "--wifi-log") == 0) return wifi_log_run();
     if (argc > 1 && strcmp(argv[1], "--health") == 0) return local_health();
     if (argc > 1 && strcmp(argv[1], "--update-health") == 0) return local_update_health();
     if (argc > 1 && strcmp(argv[1], "--rollback") == 0) return local_rollback();

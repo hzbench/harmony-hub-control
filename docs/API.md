@@ -50,6 +50,7 @@ address and port; DNS aliases and cross-origin requests are rejected.
 | backups/portable, backups/full | GET | Owner exports |
 | backups/restore | POST | Owner portable configuration restore |
 | integrations/mqtt | GET/POST | Owner integration settings and latest runtime status; no password in replies |
+| network/status | GET | Owner: current network, signal, reconnect count and Wi-Fi history |
 | network/wifi, network/confirm | POST | Owner network trial/confirmation |
 | maintenance/reboot | POST | Owner normal reboot |
 | updates/begin, updates/chunk, updates/apply | POST | Owner signed release activation |
@@ -100,6 +101,24 @@ desktop recovery. Full installer ZIP backups use `restore_backup.py`.
 Wi-Fi changes retain the previous configuration for 90 seconds. Confirmation
 requires the requested network to be connected; otherwise the old network is
 restored. A reboot with an unconfirmed trial also restores it.
+
+`GET network/status` returns `available`, `ssid`, `state` and `ip` from `wpa_cli status`,
+plus, when the hub reports them, `signalDbm` and `quality` from `/proc/net/wireless`.
+`reconnects` counts how often Wi-Fi came back after a drop since `reconnectsSince`;
+it survives restarts. `events` holds the newest 40 entries, oldest first:
+
+| Field | Meaning |
+| --- | --- |
+| `event` | `start` (the hub or its log started), `down` or `up` |
+| `time`, `uptime` | Unix time (0 if the hub did not know the time) and seconds since boot |
+| `reason`, `local` | `down`: IEEE 802.11 reason code, and `true` if `wpa_supplicant` said the hub itself ended the link (older versions never say). Absent when it gave no reason |
+| `silent` | `down`: `wpa_supplicant` stopped or no longer answers |
+| `signalDbm` | `down`: last signal seen before the drop |
+| `seconds` | `up`: how long the link was down |
+
+The log is kept in RAM and copied to `/data/codex/local/wifi-log.json` only when it
+changes: at most five times in a row, then once per ten minutes. If the link flaps
+faster than that and the hub loses power, the newest entries can be missing.
 
 ## Compatibility
 

@@ -121,6 +121,20 @@ for id, key in pairs({uptime="uptime", wifi_signal="wifiSignalDbm"}) do
   assert(p.state_topic == "hub/heartbeat" and p.availability_topic == "hub/status")
   assert(p.value_template:find("value_json." .. key, 1, true) and p.expire_after == 30 and p.entity_category == "diagnostic")
 end
+-- The heartbeat reports signal and the reconnect count of the hub's Wi-Fi log, and leaves out what is not known.
+do
+  local heartbeat, encode, open = upvalue(connection, "heartbeatPayload"), package.loaded.json.encode, io.open
+  local present = {}
+  package.loaded.json.encode = function(value) return value end
+  io.open = function(path) return present[path] and {read = function() return present[path] end, close = function() end} or nil end
+  local beat = heartbeat({clientId = "test"}, true)
+  assert(beat.connected and beat.wifiReconnects == nil and beat.wifiSignalDbm == nil)
+  present["/proc/net/wireless"] = "Inter-| sta-|\n face | tus |\n  ath0: 0000   39.  -71.  -95.   0\n"
+  present["/tmp/harmony-operations/wifi-log"] = '{"reconnects":12,"since":1790000000,"events":[{"event":"up","time":1790000000}]}'
+  beat = heartbeat({clientId = "test"}, true)
+  assert(beat.wifiReconnects == 12 and beat.wifiSignalDbm == -71)
+  package.loaded.json.encode, io.open = encode, open
+end
 print("MQTT disconnect, independent resource reload, and discovery checks passed")
 
 -- Sequence switching skips shared-device power toggles but still sends inputs.

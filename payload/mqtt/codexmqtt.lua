@@ -189,11 +189,15 @@ local function wifiStats()
   end
   return {}
 end
+-- How often Wi-Fi came back after a drop, from the hub's Wi-Fi log (codex_webui --wifi-log). nil without a log.
+local function wifiReconnects()
+  return tonumber((read("/tmp/harmony-operations/wifi-log") or ""):match('"reconnects":(%d+)'))
+end
 local function heartbeatPayload(cfg, ready)
   local up = tonumber((read("/proc/uptime") or ""):match("^(%d+)"))
   local wifi = wifiStats()
   return json.encode({time = os.time(), uptime = up, connected = ready, wifiQuality = wifi.quality,
-    wifiSignalDbm = wifi.signalDbm, wifiInterface = wifi.iface, mqttClientId = cfg.clientId})
+    wifiSignalDbm = wifi.signalDbm, wifiInterface = wifi.iface, wifiReconnects = wifiReconnects(), mqttClientId = cfg.clientId})
 end
 local function statePayload(cfg, inventory)
   local state = decode(read("/tmp/harmony-operations/activity-state.json")) or {}

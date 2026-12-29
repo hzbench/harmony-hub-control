@@ -383,6 +383,22 @@ console.log('Profile search by brand, model and type, path-derived details, rank
   assert.equal(text({available:true,ssid:'Home WiFi',state:'ASSOCIATING',ip:''}),'Connected to Home WiFi, associating.');
   assert.equal(text({available:false,ssid:'',state:'',ip:''}),'The hub did not report its network.');
   assert.equal(text(null),'The hub did not report its network.');
+  // Signal, reconnect count and history. Anything the hub does not report is left out.
+  Object.assign(context,{escape:value=>String(value).replace(/</g,'&lt;')});
+  const call=(name,value)=>vm.runInContext(`${name}(${JSON.stringify(value)})`,context);
+  assert.equal(call('wifiHealthText',{state:'COMPLETED',signalDbm:-83,reconnects:1}),'Signal -83 dBm (very weak). 1 reconnect.');
+  assert.match(call('wifiHealthText',{state:'SCANNING',signalDbm:-83,reconnects:3,reconnectsSince:1790000000}),/^3 reconnects since [^ ].*\.$/);
+  assert.equal(call('wifiHealthText',{state:'COMPLETED',events:[]}),'');
+  assert.equal(call('wifiHealthText',null),'');
+  assert.equal(call('wifiEventText',{event:'down',reason:4,signalDbm:-80}),'Disconnected: reason 4, no activity seen. Signal before: -80 dBm');
+  assert.equal(call('wifiEventText',{event:'down',reason:99,local:true}),'Disconnected: reason 99 (ended by the hub)');
+  assert.equal(call('wifiEventText',{event:'down'}),'Disconnected: no reason reported');
+  assert.equal(call('wifiEventText',{event:'down',silent:true}),'Disconnected: the Wi-Fi service on the hub stopped answering');
+  assert.equal(call('wifiEventText',{event:'up'}),'Connected');
+  const log=call('wifiLogHtml',{events:[{event:'start',time:0},{event:'up',time:1790000000,seconds:12}]});
+  assert(log.indexOf('Reconnected after 12 s')<log.indexOf('Hub started')&&log.includes('Time not known'),'newest first');
+  assert(!call('wifiLogHtml',{events:[{event:'down',reason:'<b>'}]}).includes('<b>'),'values from the hub are escaped');
+  assert.equal(call('wifiLogHtml',{available:false}),'');
 }
 // ---- Search sources: the built-in Flipper-IRDB plus repositories the user adds ----
 {

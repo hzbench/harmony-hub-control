@@ -61,7 +61,22 @@ esac
         core.touch()
         subprocess.run(["sh", str(startup)], check=True)
         assert calls.read_text() == "discovered\n"
-    print("Network recovery, update health/rollback and bounded integration startup checks passed")
+        # The Wi-Fi log is started next to the other services, but only by a program that knows the option.
+        watchdog = (ROOT / "payload/scripts/maintenance.sh").read_text()
+        tools, program = base / "tools", base / "codex_webui"
+        tools.mkdir(); (tools / "ps").write_text(f"#!/bin/sh\ncat '{base}/ps' 2>/dev/null\n"); (tools / "ps").chmod(0o755)
+        watchdog = watchdog.replace("PATH=/data/codex/bin:", f"PATH={tools}:").replace("/data/codex/bin/codex_webui", str(program))
+        watchdog = watchdog.replace("/tmp/harmony-maintenance", str(base / "maintenance")).replace("/cache/", f"{base}/").replace("sleep 30", "wait; exit 0")
+        (base / "maintenance.sh").write_text(watchdog.replace("/data/codex/local", str(local)))
+        assert "/data/" not in (base / "maintenance.sh").read_text() and "/cache/" not in (base / "maintenance.sh").read_text()
+        for knows, running, expected in [(True, "", True), (True, "codex_webui --wifi-log", False), (False, "", False)]:
+            calls.write_text(""); (base / "ps").write_text(running + "\n"); (base / "maintenance.pid").unlink(missing_ok=True)
+            program.write_bytes(f"#!/bin/sh\necho \"run $1\" >> '{calls}'\nexit 0\n".encode() + b"\0--health\0" + (b"--wifi-log\0" if knows else b""))
+            program.chmod(0o755)
+            subprocess.run(["sh", str(base / "maintenance.sh"), "watchdog"], check=True)
+            started = calls.read_text().splitlines()
+            assert "run --coordinator" in started and "run 8080" in started and ("run --wifi-log" in started) is expected, (knows, running, started)
+    print("Network recovery, Wi-Fi log startup, update health/rollback and bounded integration startup checks passed")
 
 
 if __name__ == "__main__":
