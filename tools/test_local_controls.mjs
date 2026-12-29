@@ -503,3 +503,14 @@ for(const failRefresh of [false,true]){
   assert.ok(!saveCalls.some(c=>c.path==='commands/send'),'saving never transmits');
 }
 console.log('Single-save setup, double-submit suppression and refresh-failure handling passed');
+
+// The original UI's api(): the hub's plain-text "busy" reply is put in words, and nothing is sent again.
+{
+  let sent=0,online=null;
+  const context=vm.createContext({state:{session:{csrf:'t'}},AbortController,setTimeout:()=>0,clearTimeout(){},connection:value=>online=value,stopHold(){},
+    fetch:async()=>{sent++;return new Response('Hub is busy. Try again.\n',{status:503,headers:{'Content-Type':'text/plain'}});}});
+  vm.runInContext(source.slice(source.indexOf('async function api('),source.indexOf('function mount(')),context);
+  await assert.rejects(()=>vm.runInContext("api('commands/send',{})",context),{message:'The hub is busy. Try again.'});
+  assert.equal(sent,1);assert.equal(online,true);
+}
+console.log('A plain-text busy reply is reported in words by the original UI');

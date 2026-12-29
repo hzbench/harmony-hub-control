@@ -15,7 +15,12 @@ async function api(path, body) {
   try {
     const response=await fetch('/api/v1/'+path,{credentials:'same-origin',cache:'no-store',signal:controller.signal,
       method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Harmony-CSRF':state.session?.csrf||''}:{},body:body?JSON.stringify(body):undefined});
-    const result=await response.json(); connection(true);
+    const result=await response.json().catch(error=>{
+      if(error.name!=='SyntaxError')throw error;
+      // The hub turns requests away in plain text when all its workers are taken.
+      connection(true);throw Error(response.status===503?'The hub is busy. Try again.':`Request failed (${response.status})`);
+    });
+    connection(true);
     if(!response.ok || result.ok===false) {if(response.status===401){state.session=null;stopHold(false);}throw Error(result.error||`Request failed (${response.status})`);}
     return result;
   } catch(error) {if(error.name==='AbortError'||error instanceof TypeError)connection(false);throw error;}

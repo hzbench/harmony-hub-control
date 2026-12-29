@@ -43,6 +43,13 @@ console.log('Hash routing parses tabs and drill-ins, decodes params and falls ba
   state.online=null;context.fetch=async()=>({ok:false,status:409,json:async()=>({ok:false,error:'The hub is busy.'})});
   const busy=await api('x',{}).catch(e=>e);context.fetch=realFetch;
   assert.equal(busy.message,'The hub is busy.');assert.equal(busy.status,409);assert.equal(state.online,true);
+  // With all its workers taken the hub answers in plain text, so reading it as JSON fails. A POST is not sent again.
+  for(const [status,message] of [[503,'The hub is busy. Try again.'],[413,'Request failed (413)']]){
+    let sent=0;state.online=null;
+    context.fetch=async()=>{sent++;return {ok:false,status,json:async()=>vm.runInContext("JSON.parse('Hub is busy. Try again.\\n')",context)};};
+    const plain=await api('x',{}).catch(e=>e);context.fetch=realFetch;
+    assert.equal(plain.message,message);assert.equal(plain.status,status);assert.equal(state.online,true);assert.equal(sent,1);
+  }
   state.online=null;   // as the page starts, for what follows
 }
 console.log('A timed-out or unreachable hub is reported in words, not the browser\u2019s wording');
