@@ -4,9 +4,10 @@ ROOT=/data/codex/local
 
 # Wi-Fi watchdog: reconnect when the router stops answering although it did before.
 WIFI_MISSES=5   # failed checks in a row before a reconnect; one check per watchdog round (30 s)
-WIFI_GAP=900    # seconds between two reconnects at least, however long the outage is
+WIFI_GAP=900    # seconds between two reconnects at least; doubled while reconnecting does not help
+WIFI_GAP_MAX=14400
 # All state is in memory: nothing is written to flash per check.
-wifi_gateway=; wifi_answered=0; wifi_misses=0; wifi_last=; wifi_logged=0; wifi_conf=
+wifi_gateway=; wifi_answered=0; wifi_misses=0; wifi_last=; wifi_logged=0; wifi_conf=; wifi_gap=$WIFI_GAP; wifi_told=
 
 # Default gateway of ath0. The kernel prints it in the CPU's byte order, which is already the right one on this
 # big-endian hub.
@@ -34,7 +35,7 @@ wifi_check() {
   # Another network may sit behind the same gateway address: changed settings start the watching over.
   conf=$(cat /etc/wpa_supplicant.conf 2>/dev/null)
   if [ "$conf" != "$wifi_conf" ]; then
-    wifi_conf=$conf; wifi_gateway=; wifi_answered=0; wifi_misses=0; wifi_logged=0
+    wifi_conf=$conf; wifi_gateway=; wifi_answered=0; wifi_misses=0; wifi_logged=0; wifi_gap=$WIFI_GAP; wifi_told=
   fi
   # Without a route (the link is down) the last known gateway is asked.
   route=$(wifi_route 2>/dev/null)
@@ -44,20 +45,25 @@ wifi_check() {
   [ -n "$wifi_gateway" ] || return
   if ping -c 2 -W 3 "$wifi_gateway" >/dev/null 2>&1; then
     [ "$wifi_answered" = 1 ] || echo "$(date) Wi-Fi watchdog: watching gateway $wifi_gateway"
-    wifi_answered=1; wifi_misses=0; wifi_logged=0
+    wifi_answered=1; wifi_misses=0; wifi_logged=0; wifi_gap=$WIFI_GAP
     return
   fi
   # A gateway that never answered may just ignore pings (or this hub has no usable ping): that is no outage.
-  [ "$wifi_answered" = 1 ] || return
+  if [ "$wifi_answered" != 1 ]; then
+    # Said once, so that a watchdog that never acts can be told from one with nothing to do.
+    [ "$wifi_told" = "$wifi_gateway" ] || echo "$(date) Wi-Fi watchdog: gateway $wifi_gateway does not answer pings; not watching it yet"
+    wifi_told=$wifi_gateway; return
+  fi
   wifi_misses=$(expr "$wifi_misses" + 1)
   [ "$wifi_misses" -ge "$WIFI_MISSES" ] || return
   # Time since boot: the clock can jump when the hub learns the time.
   uptime=$(cut -d. -f1 /proc/uptime)
-  if [ -n "$wifi_last" ] && [ "$(expr "$uptime" - "$wifi_last")" -lt "$WIFI_GAP" ]; then return; fi
+  if [ -n "$wifi_last" ] && [ "$(expr "$uptime" - "$wifi_last")" -lt "$wifi_gap" ]; then return; fi
   # The pings took seconds; a trial or the access point may have started meanwhile.
   if wifi_busy; then wifi_misses=0; return; fi
   # One line per outage, not one per attempt: the log is in flash.
   [ "$wifi_logged" = 1 ] || echo "$(date) Wi-Fi watchdog: gateway $wifi_gateway does not answer; reconnecting"
+  if [ "$wifi_logged" = 1 ] && [ "$wifi_gap" -lt "$WIFI_GAP_MAX" ]; then wifi_gap=$(expr "$wifi_gap" \* 2); fi
   wifi_logged=1; wifi_last=$uptime; wifi_misses=0
   wpa_cli -i ath0 reconfigure >/dev/null 2>&1
 }

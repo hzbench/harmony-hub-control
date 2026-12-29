@@ -67,9 +67,9 @@ eval "$step"
     reconnected, log = play(silent, *[same] * 6)
     assert reconnected == [5] and log.count("reconnecting") == 1, (reconnected, log)
     assert play(f"{silent}; : > '{route}'", *[same] * 6)[0] == [5]
-    # A long outage: at most one reconnect per 15 minutes (30 rounds), and one log line in all.
-    reconnected, log = play(silent, *[same] * 69)
-    assert reconnected == [5, 35, 65] and log.count("reconnecting") == 1, (reconnected, log)
+    # A long outage: 15 minutes (30 rounds) to the second reconnect, then twice as long, and one log line in all.
+    reconnected, log = play(silent, *[same] * 129)
+    assert reconnected == [5, 35, 95] and log.count("reconnecting") == 1, (reconnected, log)
     # The limit also holds between two outages, and is counted from boot, not from the first miss.
     reconnected, log = play(silent, *[same] * 4, back, silent, *[same] * 33)
     assert reconnected == [5, 35] and log.count("reconnecting") == 2, (reconnected, log)
