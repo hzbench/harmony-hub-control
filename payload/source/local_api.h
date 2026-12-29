@@ -457,8 +457,41 @@ static void local_op_state(cJSON *op, const char *state, const cJSON *result) {
     local_op_path(lj_str(op, "id"), path, ".json"); lj_write(path, op);
 }
 static void local_cancel(const cJSON *op);
+/* The number an operation file starts with, or 0 for any other file, including an operation still being written. */
+static long local_op_number(const char *name) {
+    size_t i, n = strlen(name);
+    if (n < 16 || n >= 110 || strcmp(name + n - 5, ".json") || name[10] != '_') return 0;
+    for (i = 0; i < 10; i++) if (name[i] < '0' || name[i] > '9') return 0;
+    return atol(name);
+}
+/* Oldest queued command, or NULL. *settled: every operation up to this number has been taken or was not for us.
+ * local_enqueue writes the sequence before the operation, under the lock, so while the sequence equals *settled
+ * nothing can be waiting and one small read is the whole idle cost. When the sequence is N, every operation below N
+ * is already on disk; only N itself may still be on its way, so N is settled only once its file has been seen.
+ * The directory's own mtime is no use here: the Lua core rewrites its state files in it all the time. */
+static cJSON *local_next_op(long *settled) {
+    DIR *dir; struct dirent *entry; char path[256], text[40]; cJSON *op = NULL;
+    long sequence = 0, chosen = 0, upto, unread = 0, n; int newest = 0;
+    if (read_text(LOCAL_OPS "/sequence", text, sizeof(text)) > 0) sequence = atol(text);
+    if (sequence < *settled) *settled = 0; /* unreadable or started again: look at everything */
+    if (sequence == *settled || !(dir = opendir(LOCAL_OPS))) return NULL;
+    while ((entry = readdir(dir))) {
+        cJSON *item; n = local_op_number(entry->d_name);
+        if (n <= *settled || n > sequence || (op && n > chosen)) continue;
+        snprintf(path, sizeof(path), LOCAL_OPS "/%s", entry->d_name); item = lj_read(path, 8192);
+        if (!item) { if (!unread || n < unread) unread = n; continue; }
+        if (n == sequence) newest = 1;
+        if (strcmp(lj_str(item, "kind"), "activity") != 0 && strcmp(lj_str(item, "state"), "queued") == 0) {
+            cJSON_Delete(op); op = item; chosen = n;
+        } else cJSON_Delete(item);
+    }
+    closedir(dir);
+    upto = op ? chosen : newest ? sequence : sequence - 1;
+    if (unread && unread <= upto) upto = unread - 1; /* try that one again */
+    *settled = upto; return op;
+}
 static int local_coordinator(void) {
-    int singleton; signal(SIGPIPE, SIG_IGN);
+    int singleton; long settled = 0; signal(SIGPIPE, SIG_IGN);
     mkdir(LOCAL_OPS, 0700); singleton = open(LOCAL_OPS "/coordinator.lock", O_CREAT | O_RDWR, 0600);
     if (singleton < 0 || flock(singleton, LOCK_EX | LOCK_NB) != 0) return 1;
     {
@@ -476,19 +509,7 @@ static int local_coordinator(void) {
         }
     }
     while (1) {
-        DIR *dir = opendir(LOCAL_OPS); struct dirent *entry;
-        char chosen[128] = "", path[256]; cJSON *op = NULL, *body, *result = NULL;
-        if (dir) {
-            while ((entry = readdir(dir))) if (strstr(entry->d_name, ".json") && strlen(entry->d_name) < 110) {
-                cJSON *item; snprintf(path, sizeof(path), LOCAL_OPS "/%s", entry->d_name); item = lj_read(path, 8192);
-                if (item && strcmp(lj_str(item, "kind"), "activity") != 0 && strcmp(lj_str(item, "state"), "queued") == 0 &&
-                    (!chosen[0] || strcmp(entry->d_name, chosen) < 0)) snprintf(chosen, sizeof(chosen), "%s", entry->d_name);
-                cJSON_Delete(item);
-            }
-            closedir(dir);
-        }
-        if (!chosen[0]) { usleep(50000); continue; }
-        snprintf(path, sizeof(path), LOCAL_OPS "/%s", chosen); op = lj_read(path, 8192);
+        char path[256]; cJSON *op = local_next_op(&settled), *body, *result = NULL;
         if (!op) { usleep(50000); continue; }
         body = lj_get(op, "request"); local_op_path(lj_str(op, "id"), path, ".cancel");
         if (access(path, F_OK) == 0 || !local_ctl_active(lj_str(op, "controllerId"))) {

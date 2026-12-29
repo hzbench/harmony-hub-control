@@ -7,6 +7,7 @@ import threading
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import struct
@@ -797,6 +798,64 @@ exec cat '{base}/wpa-status.txt'
             assert result["state"] == "completed" and len(result["result"]["apps"]) == 40, "at most 40, and the result still fits the operation record"
             assert roku_config([tv, box]) == 200
             assert roku_send("roku_tv", "Netflix")["state"] == "failed", "removing the favourite removes the command"
+            # The command queue: idle cost, order, cancel, stale holds and restarts.
+            def stop_coordinator():
+                os.killpg(coordinator.pid, signal.SIGKILL); coordinator.wait(timeout=5)
+            def start_coordinator():
+                return subprocess.Popen([binary, "--coordinator"], stdout=log, stderr=log, start_new_session=True)
+            def queue_roku(command, device="roku_tv"):
+                status, op, _ = request("commands/send", {"deviceId": device, "command": command, "transport": "roku", "mode": "tap"}, cookie, csrf)
+                assert status == 202, (status, op)
+                return op["id"]
+            def ended(op_id):
+                for _ in range(200):
+                    result = request("operations?id=" + op_id, cookie=cookie)[1]
+                    if result["state"] in ("completed", "failed", "cancelled"): return result
+                    time.sleep(.05)
+                raise AssertionError("operation did not finish")
+            def idle_bytes():
+                """What the coordinator reads in a second without a press."""
+                def total(): return int(re.search(r"rchar: (\d+)", Path(f"/proc/{coordinator.pid}/io").read_text())[1])
+                time.sleep(.3); before = total(); time.sleep(1); return total() - before
+            def operations(): return sorted(p for p in ops.glob("*.json") if re.match(r"\d{10}_", p.name))
+            for _ in range(32): last = queue_roku("Home"); ended(last)
+            assert len(operations()) == 32 and sum(p.stat().st_size for p in operations()) > 4000
+            assert idle_bytes() < 1000, "an idle coordinator does not read finished operations"
+            # The same after a restart, which has to look at the history once.
+            stop_coordinator(); del seen[:]
+            coordinator = start_coordinator()
+            assert idle_bytes() < 1000 and seen == [], "a restart reads the history once and sends nothing again"
+            # Queued while nothing runs: taken in order after the restart, except a cancelled one and a hold whose lease ran out.
+            # One that was already running when the coordinator died is failed, not sent again.
+            stop_coordinator()
+            interrupted = queue_roku("Back"); path = ops / (interrupted + ".json")
+            path.write_text(json.dumps({**json.loads(path.read_text()), "state": "running"}))
+            hold = request("commands/send", {"deviceId": "123", "command": "VolumeUp", "mode": "hold", "transport": "ir"}, cookie, csrf)[1]["id"]
+            waiting = [queue_roku(c) for c in ("Up", "Down", "Left", "Right")]
+            assert request("operations", {"id": waiting[1], "action": "cancel"}, cookie, csrf)[0] == 200
+            # A press still being written, or left half written by a crash, is not a press.
+            stray = ops / (waiting[0] + ".json.new-AbCdEf"); stray.write_text((ops / (waiting[0] + ".json")).read_text())
+            time.sleep(1.3)
+            coordinator = start_coordinator()
+            assert [ended(i)["state"] for i in waiting] == ["completed", "cancelled", "completed", "completed"]
+            assert ended(hold)["state"] == "cancelled"
+            assert "restarted" in ended(interrupted)["result"]["error"]
+            assert seen == [("POST", "/keypress/" + k) for k in ("Up", "Left", "Right")], seen
+            assert idle_bytes() < 1000
+            # The sequence is saved before the operation. However long the gap, the press is still found when it arrives...
+            del seen[:]
+            number = int((ops / "sequence").read_text()) + 1; template = json.loads((ops / (waiting[0] + ".json")).read_text())
+            (ops / "sequence.tmp").write_text(str(number)); (ops / "sequence.tmp").rename(ops / "sequence")
+            time.sleep(.3)
+            late = f"{number:010d}_0123456789abcdef"
+            (ops / "late.tmp").write_text(json.dumps({**template, "id": late, "state": "queued"})); (ops / "late.tmp").rename(ops / (late + ".json"))
+            assert ended(late)["state"] == "completed" and seen == [("POST", "/keypress/Up")], seen
+            # ...and if the server died in that gap, the next press works and the coordinator goes quiet again.
+            (ops / "sequence.tmp").write_text(str(number + 1)); (ops / "sequence.tmp").rename(ops / "sequence")
+            time.sleep(.2)
+            assert ended(queue_roku("Down"))["state"] == "completed" and seen[1:] == [("POST", "/keypress/Down")], seen
+            assert idle_bytes() < 1000
+            stray.unlink()
             # A Roku command can be an activity step; an unknown transport still cannot.
             current = request("configuration", cookie=cookie)[1]
             current["activities"] = [{"id": "watch", "name": "Watch", "steps": [{"deviceId": "roku_tv", "command": "Home", "transport": "roku"}], "exitSteps": []}]
