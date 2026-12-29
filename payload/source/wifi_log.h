@@ -35,6 +35,7 @@ enum { WIFI_UNKNOWN = -1, WIFI_DOWN = 0, WIFI_UP = 1, WIFI_SILENT = 2 };
 struct wifi_monitor {
     cJSON *log;
     int state, disagree, changed;
+    int silent, reattach;         /* wpa_supplicant stopped answering; its events need a new wpa_cli */
     int has_signal, signal;       /* last signal seen while connected */
 };
 static volatile sig_atomic_t wifi_log_stop;
@@ -85,6 +86,7 @@ static void wifi_log_down(struct wifi_monitor *m, int reason, int local, int sil
 }
 static void wifi_log_up(struct wifi_monitor *m) {
     if (m->state != WIFI_UP) {
+        m->has_signal = 0;  /* the last reading belongs to the connection before */
         cJSON *last = wifi_log_last(m->log), *event; double lost = -1;
         /* Only a return after a logged drop is a reconnect; the first connection after a start is not. */
         if (!strcmp(lj_str(last, "event"), "down")) {
@@ -103,7 +105,7 @@ static void wifi_log_line(struct wifi_monitor *m, const char *line) {
         reason = strstr(line, " reason=");
         wifi_log_down(m, reason ? atoi(reason + 8) : 0, strstr(line, " locally_generated=1") != NULL, 0);
     } else if (strstr(line, "CTRL-EVENT-CONNECTED")) wifi_log_up(m);
-    else if (strstr(line, "CTRL-EVENT-TERMINATING")) wifi_log_down(m, 0, 0, 1);
+    else if (strstr(line, "CTRL-EVENT-TERMINATING")) { wifi_log_down(m, 0, 0, 1); m->reattach = 1; }
 }
 /* What "wpa_cli status" says. The handshake states also occur while connected (key renewal) and tell nothing. */
 static int wifi_log_status(void) {
@@ -118,6 +120,8 @@ static int wifi_log_status(void) {
 }
 static void wifi_log_poll(struct wifi_monitor *m) {
     int seen = wifi_log_status(), quality, dbm;
+    if (seen == WIFI_SILENT) m->silent = 1;
+    else if (m->silent) { m->silent = 0; m->reattach = 1; }  /* it may have restarted */
     /* An event carries the reason, so give it time to arrive before a changed status alone is logged. */
     if (seen == WIFI_UNKNOWN || seen == m->state || (seen == WIFI_SILENT && m->state != WIFI_UP)) m->disagree = 0;
     else if (m->state == WIFI_UNKNOWN || ++m->disagree >= (seen == WIFI_SILENT ? 3 : 2)) {
@@ -196,6 +200,7 @@ static int wifi_log_run(void) {
             wifi_log_poll(&m); wifi_log_date(&m);
             now = wifi_log_uptime(); poll = now + (m.disagree ? WIFI_LOG_RECHECK : WIFI_LOG_POLL);
         }
+        if (m.reattach) { m.reattach = 0; wifi_log_events_end(&master, &child); spawn = now + WIFI_LOG_RECHECK; }
         if (m.changed) { lj_write(WIFI_LOG_LIVE, m.log); m.changed = 0; unsaved = 1; }
         budget += (now - counted) / WIFI_LOG_REFILL; counted = now; if (budget > WIFI_LOG_BURST) budget = WIFI_LOG_BURST;
         if (unsaved && budget >= 1) {

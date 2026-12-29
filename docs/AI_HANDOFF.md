@@ -25,7 +25,8 @@ already rooted Logitech Harmony Hub.
 
 - `payload/source/codex_webui.c`, `payload/source/local_api.h`: native web
   server and `/api/v1` API.
-- `payload/www/`: the HTML, CSS and JavaScript front end.
+- `payload/www/`: the HTML, CSS and JavaScript front end. `app.js` is the original
+  UI at `/`; `go.js` is the newer one at `/go/`.
 - `payload/core/localcore.lua`: local Lua core.
 - `payload/mqtt/codexmqtt.lua`: Home Assistant MQTT bridge.
 - `payload/scripts/init.sh`: hub boot startup for local services.
@@ -36,7 +37,7 @@ already rooted Logitech Harmony Hub.
 - `install_webui.ps1`: Windows SSH uploader/installer.
 - `install_webui.py`: Linux/macOS Python SSH uploader/installer.
 - `restore_backup.py`: validates an installer backup ZIP and, with `--apply`,
-  restores it.
+  restores it. `restore_backup.ps1` runs it on Windows.
 
 ## Runtime Paths On Hub
 
@@ -50,6 +51,11 @@ already rooted Logitech Harmony Hub.
 /data/codex/www/
 /data/codex/local/
 /data/codex/init.sh
+/data/codex/maintenance.sh
+/data/codex/release_recovery.sh
+/data/codex/bin/dropbearmulti
+/cache/harmony-recovery
+/opt/luaworks/tasks/connectserver/netservicestarter.lua
 /data/codex/recovery_ap.sh
 /data/codex/hub_id
 /data/codex/cloud_blocker.conf
@@ -67,7 +73,7 @@ already rooted Logitech Harmony Hub.
   user adds. Unsupported rows in a profile are excluded and counted.
 - Flipper parsed protocols currently include `RC5`, `RC6`, `SIRC`, `SIRC15`,
   and `SIRC20` conversion to raw timing.
-- New device setup saves nothing until the final step, where the user chooses
+- New infrared device setup saves nothing until the final step, where the user chooses
   `Save and test` or `Save without testing`.
 - Bluetooth HID keystroke accuracy matters. Prefer the included FIFO runtime
   (`/data/codex/bin/codex_bthid_keyboard`, symlinked as
@@ -85,14 +91,17 @@ already rooted Logitech Harmony Hub.
 
 After changing web UI or runtime behavior:
 
-1. Deploy with `install_webui.ps1` on Windows or `python3 install_webui.py` on Linux/macOS.
+1. If you changed `payload/source/`, rebuild `payload/bin/` first (`docs/BUILD.md`);
+   the installer uploads the prebuilt programs. Deploy with `install_webui.ps1` on Windows or `python3 install_webui.py` on Linux/macOS.
 2. Open `http://<hub-ip>:8080/` and pair the browser.
-3. Check the pages you changed, among Remote, Devices, Activities and Settings.
+3. Check the pages you changed, in the UI you changed: at `/` Remote, Devices,
+   Activities and Settings; at `/go/` Activities, Devices, Setup, the activity
+   remote, the remote editor, Roku and Software update.
 4. Confirm an unpaired browser cannot control the hub.
 5. Import a small IR profile and check the supported and unsupported counts.
 6. Send one known-good IR command.
 7. If Bluetooth changed, pair and send a short exact text script.
 8. If MQTT changed, verify discovery and state topics in Home Assistant.
 9. Tail `/cache/codex-init.log` and `/data/codex/ir-events.log`.
-10. Validate the newest backup ZIP with `python3 restore_backup.py` (without
-    `--apply`; see README.md).
+10. Validate the newest backup ZIP (nothing is changed without `--apply`):
+    `python3 restore_backup.py <backup.zip> --hub-host <hub-ip> --key-path <owner-key>`

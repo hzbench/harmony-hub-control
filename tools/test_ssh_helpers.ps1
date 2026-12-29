@@ -25,12 +25,5 @@ $HubHost = "192.0.2.1"
 Assert ((Get-SshArgs)[-1] -eq "root@192.0.2.1") "SSH target"
 $quoted = "'" + "it's".Replace("'", ("'" + '"' + "'" + '"' + "'")) + "'"
 Assert ((Remote-Quote "it's") -eq $quoted) "Remote single quote escaping"
-$BackupDir = "/data/backup"
-$tokens = $null
-$errors = $null
-$rollback = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root "restore_backup.ps1"), [ref]$tokens, [ref]$errors)
-$assignment = $rollback.Find({param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$restore'}, $true)
-Invoke-Expression $assignment.Extent.Text
-Assert ($restore.Contains('backup="$B/$1"')) "Rollback path expanded on Windows instead of the hub"
 
-Write-Host "PowerShell syntax, prompts, SSH quoting, and restore checks passed"
+Write-Host "PowerShell syntax, prompts, SSH quoting checks passed"
