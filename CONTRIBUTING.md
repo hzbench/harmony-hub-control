@@ -10,8 +10,8 @@ Hub replacement runtime.
   backups.
 - Do not commit SSH keys, MQTT passwords, Home Assistant tokens, hub-specific
   credentials, or personal network details.
-- Keep the HTML page unauthenticated unless the team explicitly decides to
-  change the product policy.
+- The web UI and API require a paired controller (see `docs/API.md`). Do not
+  remove or bypass pairing unless the team explicitly changes that policy.
 - Prefer small pull requests with a short test note.
 
 ## Suggested Branch Flow
@@ -29,5 +29,5 @@ Before handing a change to someone else, run at least:
 .\install_webui.ps1 -HubHost <test-hub-ip> -KeyPath "$env:USERPROFILE\.ssh\<root-key-file>"
 ```
 
-Then verify the page loads, the relevant feature works, and rollback still
-finds the hub-side backup.
+Then verify the page loads, the relevant feature works, and the backup ZIP the
+installer wrote to your computer validates (`restore_backup.py`, see README.md).
