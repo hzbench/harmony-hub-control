@@ -514,3 +514,21 @@ console.log('Single-save setup, double-submit suppression and refresh-failure ha
   assert.equal(sent,1);assert.equal(online,true);
 }
 console.log('A plain-text busy reply is reported in words by the original UI');
+
+// The original UI's api(): a GET is sent once more after a network error; a POST never is.
+{
+  let sent=[],failures=0,online=[],stopped=0;
+  const context=vm.createContext({state:{session:{csrf:'t'}},AbortController,setTimeout:()=>0,clearTimeout(){},connection:value=>online.push(value),stopHold(){stopped++;},
+    fetch:async(url,options)=>{sent.push(options.method);if(sent.length<=failures)throw vm.runInContext("new TypeError('offline')",context);return new Response('{"devices":[]}');}});
+  vm.runInContext(source.slice(source.indexOf('async function api('),source.indexOf('function mount(')),context);
+  const run=async(call,fail)=>{sent=[];online=[];failures=fail;return vm.runInContext(call,context);};
+  await run("api('devices')",1);
+  assert.deepEqual(sent,['GET','GET']);assert.deepEqual(online,[true],'a retry that works never shows as offline');
+  await assert.rejects(()=>run("api('devices')",2),{name:'TypeError'});
+  assert.deepEqual(sent,['GET','GET'],'only one retry');assert.deepEqual(online,[false]);
+  for(const path of ['commands/send','activities/run','operations','commands/learn']){
+    await assert.rejects(()=>run(`api('${path}',{})`,1),{name:'TypeError'});
+    assert.deepEqual(sent,['POST'],path+' is not sent again');assert.deepEqual(online,[false]);
+  }
+}
+console.log('The original UI retries a GET once after a network error, never a POST');

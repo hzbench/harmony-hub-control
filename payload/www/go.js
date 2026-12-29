@@ -73,13 +73,18 @@ const BUSY_MESSAGE = 'The hub is busy. Try again.';
 async function api(path, body) {
   const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),12000);
   try {
-    const response=await fetch('/api/v1/'+path,{credentials:'same-origin',cache:'no-store',signal:controller.signal,
-      method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Harmony-CSRF':state.session?.csrf||''}:{},body:body?JSON.stringify(body):undefined});
-    const result=await response.json().catch(error=>{
-      if(error.name!=='SyntaxError')throw error;
-      // The hub turns requests away in plain text when all its workers are taken.
-      connection(true);throw Object.assign(Error(response.status===503?BUSY_MESSAGE:`Request failed (${response.status})`),{status:response.status});
-    });
+    const attempt=async()=>{
+      const response=await fetch('/api/v1/'+path,{credentials:'same-origin',cache:'no-store',signal:controller.signal,
+        method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Harmony-CSRF':state.session?.csrf||''}:{},body:body?JSON.stringify(body):undefined});
+      const result=await response.json().catch(error=>{
+        if(error.name!=='SyntaxError')throw error;
+        // The hub turns requests away in plain text when all its workers are taken.
+        connection(true);throw Object.assign(Error(response.status===503?BUSY_MESSAGE:`Request failed (${response.status})`),{status:response.status});
+      });
+      return {response,result};
+    };
+    // A GET only reads, so it gets one more try after a network error. A POST is never sent again: the hub may have acted on it.
+    const {response,result}=await attempt().catch(error=>{if(body||!(error instanceof TypeError))throw error;return attempt();});
     connection(true);
     if(!response.ok || result.ok===false) {throw Object.assign(Error(result.error||`Request failed (${response.status})`),{status:response.status});}
     return result;

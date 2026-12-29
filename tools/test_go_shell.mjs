@@ -54,6 +54,32 @@ console.log('Hash routing parses tabs and drill-ins, decodes params and falls ba
 }
 console.log('A timed-out or unreachable hub is reported in words, not the browser\u2019s wording');
 
+// A GET that hits a network error is sent once more. A POST is never sent again, and neither is anything the hub answered.
+{
+  const realFetch=context.fetch,lost=()=>vm.runInContext("new TypeError('Load failed')",context);
+  const ok={ok:true,status:200,json:async()=>({role:'owner'})};
+  const run=async(path,body,...steps)=>{const sent=[];state.online=null;
+    context.fetch=async(url,options)=>{sent.push(options.method);const step=steps[Math.min(sent.length,steps.length)-1];if(step instanceof Error||step?.name)throw step;return step;};
+    const outcome=await api(path,body).then(value=>({value}),error=>({error}));context.fetch=realFetch;return {...outcome,sent};};
+  let r=await run('session',undefined,lost(),ok);
+  assert.deepEqual(r.sent,['GET','GET']);assert.equal(r.value.role,'owner');assert.equal(state.online,true,'a retry that works never shows as offline');
+  r=await run('session',undefined,lost());
+  assert.deepEqual(r.sent,['GET','GET'],'only one retry');assert.equal(r.error.unreachable,true);assert.equal(state.online,false);
+  // The connection can also drop while the answer is being read.
+  r=await run('session',undefined,{ok:true,status:200,json:async()=>{throw lost();}},ok);
+  assert.deepEqual(r.sent,['GET','GET']);assert.equal(r.value.role,'owner');
+  for(const [path,body] of [['commands/send',{deviceId:'1',command:'Play'}],['activities/run',{activityId:'w'}],['operations',{id:'1',action:'keepalive'}],['commands/learn',{}]]){
+    r=await run(path,body,lost(),ok);
+    assert.deepEqual(r.sent,['POST'],path+' is not sent again');assert.equal(r.error.unreachable,true);assert.equal(state.online,false);
+  }
+  r=await run('session',undefined,Object.assign(new Error('aborted'),{name:'AbortError'}),ok);
+  assert.deepEqual(r.sent,['GET'],'a timeout is not retried');assert.equal(r.error.timedOut,true);
+  r=await run('session',undefined,{ok:false,status:503,json:async()=>({ok:false,error:'The hub is busy.'})},ok);
+  assert.deepEqual(r.sent,['GET'],'an answer from the hub is not retried');assert.equal(r.error.status,503);
+  state.online=null;
+}
+console.log('A GET is retried once after a network error; a POST is not');
+
 // A button must let a vertical swipe scroll the page: touch-action none on a remote's buttons made the remote
 // impossible to scroll from anywhere a button was. (The press itself is cancelled by pointercancel when a pan starts.)
 {
