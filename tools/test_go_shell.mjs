@@ -90,8 +90,7 @@ console.log('A GET is retried once after a network error; a POST is not');
   assert.match(rule('.cell'),/touch-action:\s*pan-y/,'remote buttons let a vertical swipe scroll');
   assert.doesNotMatch(rule('.cell'),/touch-action:\s*none/);
   assert.match(rule('.pinned .cell'),/touch-action:\s*none/,'the fixed row never scrolls, so its holds stay exact');
-  const oldCss=fs.readFileSync(new URL('../payload/www/app.css',import.meta.url),'utf8');
-  assert.match(oldCss,/button\[data-command\]\{touch-action:pan-y/,'the original UI\'s remote scrolls the same way');
+  assert.match(rule('.command-row .row-action'),/touch-action:\s*pan-y/,'and so do the send buttons in the device editor');
   console.log('Remote buttons let a vertical swipe scroll the page; the fixed row does not');
 }
 
@@ -386,10 +385,33 @@ console.log('Devices list has an empty state that shows no Manage link');
 
 // ---- Activity remote ----
 const J=v=>JSON.parse(JSON.stringify(v));
-const appSource=fs.readFileSync(new URL('../payload/www/app.js',import.meta.url),'utf8');
-const appControls=(()=>{const c=vm.createContext({});vm.runInContext(appSource.slice(appSource.indexOf('const norm ='),appSource.indexOf('function defaultLayout'))+';this.controls=controls',c);return J(c.controls);})();
-assert.deepEqual(J(context.exports.CONTROLS).map(([slot,label,,aliases])=>[slot,label,aliases]),appControls.map(([slot,label,,aliases])=>[slot,label,aliases]));
-console.log("go.js's control/alias table matches app.js's, so both UIs resolve commands identically");
+// Saved button layouts, activities and matching.py (Home Assistant) depend on these slots, labels and aliases.
+assert.deepEqual(J(context.exports.CONTROLS).map(([slot,label,,aliases])=>[slot,label,aliases]),[
+  ['power','Power',['power','powertoggle','onoff']],
+  ['poweron','Power on',['poweron','on']],
+  ['poweroff','Power off',['poweroff','off']],
+  ['input','Input',['inputnext','inputup','input','source']],
+  ['up','Up',['directionup','up','arrowup','uparrow']],
+  ['left','Left',['directionleft','left','arrowleft','leftarrow']],
+  ['ok','OK',['ok','select','enter']],
+  ['right','Right',['directionright','right','arrowright','rightarrow']],
+  ['down','Down',['directiondown','down','arrowdown','dnarrow','downarrow']],
+  ['back','Back',['back','return']],
+  ['home','Home',['home','smarthome']],
+  ['menu','Menu',['menu','settings','homemenu']],
+  ['volumeup','Volume up',['volumeup','volup']],
+  ['volumedown','Volume down',['volumedown','voldown','voldn']],
+  ['mute','Mute',['mute']],
+  ['channelup','Channel up',['channelup','programup','pageup','chnext']],
+  ['channeldown','Channel down',['channeldown','programdown','pagedown','chprev']],
+  ['rewind','Rewind',['rewind','rew']],
+  ['play','Play',['play','playpause']],
+  ['pause','Pause',['pause']],
+  ['stop','Stop',['stop']],
+  ['guide','Guide',['guide','tvguide','epg']],
+  ['forward','Fast forward',['fastforward','forward']]
+]);
+console.log('The control and alias table is unchanged, so saved layouts and imported commands resolve as before');
 
 const tv={id:'tv',name:'TV',transport:'ir',commands:['Up','Down','Left','Right','OK','Back','Input','Mute','VolumeUp','VolumeDown','HDMI 1','PowerOn'].map(name=>({name}))};
 const bar={id:'bar',name:'Bar',transport:'ir',commands:[{name:'VolUp'},{name:'VolDn'},{name:'Mute'}]};
@@ -714,10 +736,29 @@ assert.match(h,/data-columns="1"/);assert.match(h,/<span class="cell-label">Powe
 // Missing OK still gets a cross; missing a whole arrow does not.
 assert.match(context.exports.deviceRemoteHtml(dev('d',['Up','Down','Left','Right'])),/class="dpad"/);
 assert.doesNotMatch(context.exports.deviceRemoteHtml(dev('d',['Up','Down','Left','OK'])),/class="dpad"/);
-// Nothing to curate: a saved custom layout does not hide or relabel anything here.
+// Saved buttons (Assign buttons, or the review when a device is added) decide what each control sends and is called, as
+// on the original remote. They never hide a command: one without a button is under All commands.
 state.config={layouts:{lay:[{slot:'mute',label:'Shh',command:'Mute'}]},activities:[]};
 h=context.exports.deviceRemoteHtml(dev('lay',['Mute','Up']));
-assert.deepEqual(names(h).sort(),['Mute','Up']);assert.doesNotMatch(h,/Shh/);
+assert.deepEqual(names(h).sort(),['Mute','Up']);assert.match(h,/aria-label="Shh"/);
+{
+  const main=html=>html.slice(0,html.search(/All commands/)),list=html=>names(html.slice(html.search(/All commands/)));
+  const lay=(layout,commands)=>{state.config={layouts:{lay:layout},activities:[]};return context.exports.deviceRemoteHtml(dev('lay',commands));};
+  const row=(slot,command,label=context.exports.CONTROLS.find(c=>c[0]===slot)[1])=>({slot,label,command});
+  // Commands with names nothing would match drive the controls they were assigned to.
+  h=lay([row('power','K1'),row('up','K2'),row('down','K3'),row('left','K4'),row('right','K5'),row('back','K6')],['K1','K2','K3','K4','K5','K6','Mute','Up']);
+  assert.match(main(h),/class="dpad"/);assert.deepEqual(names(main(h)),['K1','K2','K4','K5','K3','K6']);
+  assert.match(h,/<span class="cell-label">Power<\/span>/);assert.match(h,/data-command="K2" data-device="lay" aria-label="Up"/);
+  assert.deepEqual(list(h),['Mute','Up'],'a control left out is only in the list');
+  // In the list: assigned buttons first, in their order, with the owner's label; one filled in by itself keeps its icon.
+  h=lay([row('play','PlayPause','Play / pause'),row('guide','K9','TV <listings>'),row('volumeup','VolUp')],['A','VolUp','K9','PlayPause','B']);
+  assert.deepEqual(names(h),['PlayPause','K9','VolUp','A','B']);
+  assert.match(h,/<span class="cell-text">TV &lt;listings&gt;<\/span>/);assert.match(h,/title="Play \/ pause"><svg/);assert.match(h,/<span class="cell-text">Volume up<\/span>/);
+  assert.match(lay([row('poweron','PowerOn','Wake')],['PowerOn']),/<span class="cell-label">Wake<\/span>/);
+  // A button whose command was deleted is not drawn.
+  assert.deepEqual(names(lay([row('mute','Gone')],['Mute'])),['Mute']);assert.deepEqual(list(lay([row('mute','Gone')],['Mute'])),['Mute']);
+}
+state.config={activities:[]};
 assert.equal(context.exports.deviceRemoteHtml(dev('empty',[])),'');
 assert.equal(context.exports.deviceRemoteHtml({id:'nocmds',name:'x'}),'');
 assert.doesNotMatch(context.exports.deviceRemoteHtml(dev('x',['<img src=x>"'])),/<img/);
@@ -739,6 +780,21 @@ context.location.hash='#/device/full';show();
 assert.equal(el('back').dataset.href,'#/devices');assert.equal(context.document.body.dataset.reserveNotice,'true');
 console.log('Device remote has no edit link, goes back to Devices and reserves space for send status');
 
+// A long list has a search box, which finds the buttons further up too; a short one does not need it.
+{
+  assert.match(context.exports.deviceRemoteHtml(full),/id="command-search"/);assert.doesNotMatch(context.exports.deviceRemoteHtml(dev('few',['Mute','Zoom','Up'])),/command-search/);
+  state.config={activities:[],layouts:{full:[{slot:'guide',label:'Listings',command:'Zoom'}]}};
+  dc.params=['full'];context.exports.renderDeviceRemote(dc);
+  const bound=[],list=el('command-list'),plain=list.querySelectorAll;list.querySelectorAll=selector=>{bound.push(selector);return [];};
+  const search=value=>{dc.content.oninput({target:{value,closest:selector=>selector==='#command-search'?{value}:null}});return names(list.innerHTML);};
+  assert.deepEqual(search('volume'),['VolumeUp','VolumeDown']);assert.deepEqual(search(' MUTE '),['Mute']);assert.deepEqual(search('listing'),['Zoom'],'by its own label');
+  assert.equal(bound.length,3,'the buttons found can be pressed and held');
+  assert.deepEqual(search('nothing'),[]);assert.match(list.innerHTML,/No matching commands\./);
+  assert.deepEqual(search(''),names(dc.content.innerHTML.slice(dc.content.innerHTML.search(/All commands/))),'and back to the whole list');
+  dc.content.oninput({target:{closest:()=>null}});list.querySelectorAll=plain;state.config={activities:[]};
+  console.log('Searching a device remote finds any of its commands');
+}
+
 // Hardware volume follows the device remote while it is open, the running activity otherwise.
 const bar2=dev('bar2',['VolUp','VolDn']);state.devices=[full,bar2];
 state.config={activities:[{id:'a',steps:[{deviceId:'bar2'}]}]};store.set('harmony-activity','a');state.online=true;
@@ -756,6 +812,10 @@ state.devices=[full,bar2,dev('roku',['Home','Play'])];store.set('harmony-activit
 context.location.hash='#/device/roku';
 assert.deepEqual(J(await press('up')),[['bar2','VolUp']]);
 store.set('harmony-activity','');assert.deepEqual(J(await press('up')),[]);
+// Saved buttons decide for the keys as well: the assigned command is sent, and a volume button that was removed sends nothing.
+store.set('harmony-activity','');state.devices=[full];context.location.hash='#/device/full';
+state.config={activities:[],layouts:{full:[{slot:'volumeup',label:'Volume up',command:'Zoom'}]}};
+assert.deepEqual(J(await press('up')),[['full','Zoom']]);assert.deepEqual(J(await press('down')),[]);
 console.log('Hardware volume drives the open device remote, else the running activity');
 
 // An activity with two devices that have volume: the owner can say which one the volume keys, and Mute, drive.
@@ -1998,13 +2058,19 @@ console.log('Software update: file checks, chunked upload, the wait through the 
   answers.session=()=>({role:'owner'});await open('recovery');calls.length=0;await X.pollSession();assert.deepEqual(calls.map(c=>c.path),['session']);
   answers={'integrations/mqtt':Error('Request failed (500)')};await open('mqtt');assert.deepEqual(note(),['Request failed (500)','true']);
 
-  // Wi-Fi: status, health and history in the same words as the original UI.
-  const old=vm.createContext({escape:value=>String(value)});vm.runInContext(appSource.slice(appSource.indexOf('function wifiStatusText('),appSource.indexOf('function wifiLogHtml(')),old);
+  // Wi-Fi: status, health and history in plain words.
   const net={available:true,ssid:'Home <WiFi>',state:'COMPLETED',ip:'192.168.1.50',signalDbm:-71,reconnects:3,reconnectsSince:1790000000,events:[{event:'start',time:0},{event:'up',time:1790000000,seconds:12},{event:'down',time:1790000100,reason:'<b>'}]};
-  for(const n of [net,{...net,state:'ASSOCIATING',ip:''},{available:false},null,{state:'COMPLETED',signalDbm:-83,reconnects:1},{state:'COMPLETED',signalDbm:-50}])
-    for(const name of ['wifiStatusText','wifiHealthText'])assert.equal(X[name](n),old[name](n),name);
-  for(const event of [{event:'start'},{event:'up'},{event:'up',seconds:12},{event:'down'},{event:'down',silent:true},...Array.from({length:26},(_,reason)=>({event:'down',reason,local:reason%2===0,signalDbm:-80}))])
-    assert.equal(X.wifiEventText(event),old.wifiEventText(event));
+  const since=` since ${new Date(1790000000000).toLocaleDateString()}`;
+  for(const [n,status,health] of [[net,'Connected to Home <WiFi> (192.168.1.50).',`Signal -71 dBm (weak). 3 reconnects${since}.`],[{...net,state:'ASSOCIATING',ip:''},'Connected to Home <WiFi>, associating.',`3 reconnects${since}.`],
+    [{available:false},'The hub did not report its network.',''],[null,'The hub did not report its network.',''],[{state:'COMPLETED',signalDbm:-83,reconnects:1},'The hub did not report its network.','Signal -83 dBm (very weak). 1 reconnect.'],
+    [{state:'COMPLETED',signalDbm:-50},'The hub did not report its network.','Signal -50 dBm (strong).'],[{state:'COMPLETED',signalDbm:-65},'The hub did not report its network.','Signal -65 dBm (fair).']]){
+    assert.equal(X.wifiStatusText(n),status);assert.equal(X.wifiHealthText(n),health);
+  }
+  const reasons={1:'unspecified',2:'authentication expired',3:'left the network',4:'no activity seen',5:'access point is full',6:'not authenticated',7:'not associated',8:'left the network',14:'message integrity failure',15:'key handshake timed out',16:'group key update timed out',23:'802.1X login failed'};
+  for(let reason=1;reason<26;reason++)for(const local of [false,true])
+    assert.equal(X.wifiEventText({event:'down',reason,local,signalDbm:-80}),`Disconnected: reason ${reason}${reasons[reason]?`, ${reasons[reason]}`:''}${local?' (ended by the hub)':''}. Signal before: -80 dBm`);
+  for(const [event,text] of [[{event:'start'},'Hub started'],[{event:'up'},'Connected'],[{event:'up',seconds:12},'Reconnected after 12 s'],[{event:'down'},'Disconnected: no reason reported'],[{event:'down',reason:0},'Disconnected: no reason reported'],[{event:'down',silent:true},'Disconnected: the Wi-Fi service on the hub stopped answering']])
+    assert.equal(X.wifiEventText(event),text);
   assert.equal(X.wifiEventText({event:'down',reason:4,signalDbm:-80}),'Disconnected: reason 4, no activity seen. Signal before: -80 dBm');
   answers={'network/status':net};await open('wifi');
   assert.equal(el('wifi-status').textContent,'Connected to Home <WiFi> (192.168.1.50).');assert.match(el('wifi-health').textContent,/^Signal -71 dBm \(weak\)\. 3 reconnects since /);
@@ -2016,7 +2082,7 @@ console.log('Software update: file checks, chunked upload, the wait through the 
   calls.length=0;el('wifi-ssid').value=' New net';el('wifi-password').value='password1';await submit();
   assert.deepEqual(calls,[{path:'network/wifi',body:{ssid:' New net',password:'password1'}}]);
   assert.deepEqual(note(),['Trying the new network. Reconnect and confirm it within 90 seconds, or the hub will restore the old network.','false']);
-  calls.length=0;await click('data-confirm-wifi');assert.deepEqual(calls,[{path:'network/confirm',body:{}}]);assert.deepEqual(note(),['New Wi-Fi connection confirmed.','false']);
+  calls.length=0;await click('data-confirm-wifi');assert.deepEqual(calls,[{path:'network/confirm',body:{}},{path:'network/status'}],'the card is read again after confirming');assert.deepEqual(note(),['New Wi-Fi connection confirmed.','false']);
   answers={'POST network/wifi':Error('Enter a Wi-Fi name and an 8-63 character WPA password.'),'POST network/confirm':Error('The new network is not connected yet.')};
   calls.length=0;await submit();assert.deepEqual(note(),['Enter a Wi-Fi name and an 8-63 character WPA password.','true']);
   await click('data-confirm-wifi');assert.deepEqual(note(),['The new network is not connected yet.','true']);assert.equal(calls.length,2,'a failed write is not sent again');
@@ -2031,13 +2097,6 @@ console.log('Software update: file checks, chunked upload, the wait through the 
 console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do what the original page did, with its questions, messages and owner-only rule');
 // ---- Devices: the list to edit, the editor, adding, learning and testing ----
 {
-  // The code copied from the original UI is the same in both, so a profile is found, read and laid out alike.
-  const cut=(text,from,to)=>text.slice(text.indexOf(from),text.indexOf(to,text.indexOf(from)));
-  const shared=text=>cut(text,'const profileNorm=','async function loadProfileIndex()')+cut(text,'async function loadProfileIndex()','\n}\n');
-  assert.ok(shared(source).length>10000);assert.equal(shared(source),shared(appSource),'profile search and sources match app.js');
-  for(const start of ['function profilePayload(','function deviceTypeOptions(','function deviceTestStatus(','function deviceInUse('])
-    assert.equal(cut(source,start,'\n}\n').split('\nasync function')[0].split('\nfunction renderPick')[0].trim(),cut(appSource,start,'\n}\n').split('\nasync function')[0].trim(),start);
-
   const calls=[],settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
   const content=el('content'),note=()=>[el('notice').textContent,el('notice').dataset.error],hash=()=>context.location.hash;
   const realHistory=context.history;let backs=0;const stack=[];
@@ -2111,9 +2170,10 @@ console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do
   for(const action of ['pairing_on','adapter_status','pairing_off']){calls.length=0;await click('[data-bluetooth]',{bluetooth:action});assert.deepEqual(calls,[{path:'bluetooth/pair',body:{action,type:'fire',name:'Harmony Keyboard',bdaddr:'02:00:00:00:00:01'}}]);}
   assert.equal(el('bt-result').textContent,'hci0 <up>');assert.equal(el('bt-result').hidden,false);
   calls.length=0;await submit();assert.deepEqual(posts()[0].body,{action:'update',deviceId:'b1',name:'Stick',transport:'bluetooth',manufacturer:'',model:'',type:'fire',bdaddr:'02:00:00:00:00:01',revision:30});
-  await open('#/bluetooth-key/b1');fill({'key-name':'Go home','key-choice':'home'});calls.length=0;await submit();
+  await open('#/bluetooth-key/b1');
+  assert.deepEqual([...content.innerHTML.matchAll(/<option>([^<]*)<\/option>/g)].map(m=>m[1]),['up','down','left','right','enter','escape','backspace','home','space','tab','menu','pageup','pagedown'],'the keys the hub can press');
+  fill({'key-name':'Go home','key-choice':'home'});calls.length=0;await submit();
   assert.deepEqual(posts()[0],{path:'commands/save',body:{transport:'bluetooth',deviceId:'b1',name:'Go home',script:'KEY home',delayMs:35,revision:31}});assert.deepEqual(note(),['Key saved.','false']);assert.equal(hash(),'#/device-edit/b1');
-  const keys=text=>cut(text,"['up','down','left','right','enter'",']');assert.equal(keys(source),keys(appSource));
   await open('#/add-bluetooth');fill({'device-name':'New stick','bt-type':'wii','bt-address':''});calls.length=0;
   answers['POST devices']=body=>{bt=[...bt,{id:'b2',name:body.name,type:body.type,commands:[]}];return {ok:true};};await submit();bt=bt.slice(0,1);
   assert.deepEqual(posts()[0].body,{action:'create',deviceId:'',name:'New stick',transport:'bluetooth',manufacturer:'',model:'',type:'wii',bdaddr:'',revision:hub.revision});assert.equal(hash(),'#/device-edit/b2');
@@ -2183,7 +2243,7 @@ console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do
   // Too much for one request is refused here.
   const kept=state.draft.commands;state.draft.commands=[row('Big',{raw:'F'.repeat(500001)})];await submit('setup-review','later');assert.deepEqual(note(),['Selected commands exceed the hub request limit. Choose fewer commands.','true']);assert.deepEqual(posts(),[]);state.draft.commands=kept;
   // A failed save keeps the draft; a second tap while saving sends nothing; the setup is over once saved.
-  answers['POST devices']=Error('Duplicate command.');await submit('setup-review','test');assert.deepEqual(note(),['Duplicate command.','true']);assert.ok(state.draft);assert.equal(posts().length,1);
+  answers['POST devices']=Object.assign(Error('Duplicate command.'),{status:400});await submit('setup-review','test');assert.deepEqual(note(),['Duplicate command.','true']);assert.ok(state.draft);assert.equal(posts().length,1);
   let release;hub.revision=60;answers['POST devices']=body=>new Promise(resolve=>release=()=>{ir=[...ir,{id:'7',name:body.name,manufacturer:'LG',model:'C5',type:'Television',commands:kept.map(c=>({name:c.name}))}];resolve({ok:true,deviceId:'7'});});
   calls.length=0;const saving=submit('setup-review','test');await settle();await submit('setup-review','test');assert.equal(el('save-test').disabled,true);
   context.location.hash='#/pick-commands';X.routeChanged();context.location.hash='#/add-review';X.routeChanged();await submit('setup-review','later');assert.equal(posts().length,1,'going back and forth does not unlock it');
@@ -2376,7 +2436,7 @@ console.log('Switching screens clears the previous screen’s handlers');
   await reset();await open('#/activity-new');assert.doesNotMatch(content.innerHTML,/data-delete-activity|#\/edit\//);assert.match(content.innerHTML,/required maxlength="64"/);
   type('#activity-name',{value:'Movie'});
   await click('[data-add-step]',{addStep:'steps'});await click('[data-add-step]',{addStep:'steps'});await click('[data-add-step]',{addStep:'exitSteps'});
-  assert.match(content.innerHTML,/>Delay \(ms\)</);assert.match(content.innerHTML,/min="0" max="30000" step="100"/);
+  assert.match(content.innerHTML,/>Delay \(ms\)</);assert.match(content.innerHTML,/min="0" max="30000" step="1"/);
   choose('steps:0','deviceId','b');choose('steps:0','command','Up');choose('steps:0','role','power-on');type('[data-key=delayMs]',{value:'700',dataset:{step:'steps:0'}});
   assert.match(content.innerHTML,/>Delay after \(ms\)</);assert.match(content.innerHTML,/TV &lt;1&gt;/);
   await click('[data-step-down]',{stepDown:'steps:0'});assert.deepEqual(calls,[]);
@@ -2455,9 +2515,10 @@ console.log('Switching screens clears the previous screen’s handlers');
 }
 console.log('Pairing, waiting and first-run setup happen in this page, with the original requests and wording');
 
-// Session polling stops while the page is hidden and asks once as soon as it is visible again, in both UIs.
-// Each page is loaded whole, startup included, with a clock the test moves by hand.
-for(const [name,code] of [['go.js',source],['app.js',appSource]]) {
+// Session polling stops while the page is hidden and asks once as soon as it is visible again.
+// The page is loaded whole, startup included, with a clock the test moves by hand.
+for(const [name,waiting] of [['unreachable hub',false],['awaiting approval',true]]) {
+  const code=source;
   const timers=new Map(),listeners=[],requests=[],nodes={},saved=new Map();let clock=0,seq=0,down=false,role='control',held=null;
   const node=()=>({dataset:{},classList:{add(){},remove(){},toggle(){}},style:{},hidden:false,textContent:'',innerHTML:'',value:'',setAttribute(){},removeAttribute(){},focus(){},addEventListener(){},querySelector:()=>node(),querySelectorAll:()=>[]});
   const listen=(type,fn)=>listeners.push({type,fn});
@@ -2489,7 +2550,7 @@ for(const [name,code] of [['go.js',source],['app.js',appSource]]) {
   assert.equal(sessions(),before,name+': a poll that finishes while hidden schedules nothing');
 
   // The same while the hub is unreachable (the faster retry), or an approval is awaited.
-  await show(false);if(name==='go.js')down=true;else role='pending';
+  await show(false);if(waiting)role='pending';else down=true;
   await advance(60000);await show(true);before=sessions();await advance(600000);
   assert.equal(sessions(),before,name+': retries stop while hidden too');
   down=false;await show(false);assert.equal(sessions(),before+1,name+': and it asks at once on return');
@@ -2500,4 +2561,24 @@ for(const [name,code] of [['go.js',source],['app.js',appSource]]) {
   assert.equal(sessions(),before,name+': a page opened hidden does not poll');
   await show(false);assert.equal(sessions(),before+1,name+': it starts when first looked at');
 }
-console.log('Session polling stops while the page is hidden and resumes with one request on return, in both UIs');
+console.log('Session polling stops while the page is hidden and resumes with one request on return');
+
+// ---- The old address ----
+// "/" only leads to /go/. Bookmarks and installed apps still open it, some with one of the original pages' names.
+{
+  const read=name=>fs.readFileSync(new URL('../payload/www/'+name,import.meta.url),'utf8');
+  const redirect=read('app.js'),index=read('index.html');
+  const from=hash=>{const went=[];vm.runInContext(redirect,vm.createContext({location:{hash,replace:url=>went.push(url)}}));assert.equal(went.length,1,hash);return went[0];};
+  for(const [hash,to,screen] of [['','/go/','activities'],['#remote','/go/','activities'],['#devices','/go/#/manage','manage'],['#activities','/go/#/manage-activities','manage-activities'],['#settings','/go/#/settings','settings'],
+    ['#main','/go/','activities'],['#nonsense','/go/','activities'],['#/activity/watch%20tv','/go/#/activity/watch%20tv','activity']]) {
+    assert.equal(from(hash),to,hash);assert.equal(parseRoute(to.slice('/go/'.length)).name,screen,hash+' opens a screen that exists');
+  }
+  assert.match(from('#//example.com'),/^\/go\/#/,'never to another site');
+  // The script runs before anything is drawn. Without scripts, or if it cannot be loaded, there is still a way on.
+  assert.match(index,/<script src="\/app\.js"><\/script>/);assert.match(index,/<noscript><meta http-equiv="refresh" content="0;url=\/go\/"><\/noscript>/);assert.match(index,/<a href="\/go\/">/);
+  assert.doesNotMatch(index,/\sstyle\s*=|<style|<script(?![^>]*\ssrc=)/i);assert.doesNotMatch(index+html,/app\.css/);
+  // The updater refuses a release without these files, or with an empty one.
+  for(const name of ['index.html','app.js','app.css','icons.svg','profiles.js'])assert.ok(read(name).length>0,name);
+  for(const name of ['index.html','app.js','app.css'])assert.ok(read(name).length<1024,name+' stays small');
+}
+console.log('The old address leads to /go/, and the original pages to the screens that replaced them');

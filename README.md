@@ -27,9 +27,9 @@ existing LAN root tool if necessary, verifies a sensitive backup on your
 computer, installs the local runtime and opens the UI. Enter a browser name,
 choose **Pair with hub button**, then briefly press and release Pair on the
 back of the hub. Physical pairing grants full access. The installer code is an
-alternative for the first browser; owner approval in Settings can grant other
+alternative for the first browser; owner approval in Setup > Settings can grant other
 browsers remote-control-only access. A control-only browser can request full
-access in Settings and confirm with a fresh Pair-button press.
+access in Setup and confirm with a fresh Pair-button press.
 
 For a hub that already has owner SSH access:
 
@@ -44,10 +44,14 @@ A normal reboot activates the new service and listener restrictions.
 
 ## Everyday Use
 
-- **Remote:** last-used device or activity, supported buttons and searchable extra commands.
-- **Devices:** add IR profiles, import files, learn commands or pair a supported Bluetooth profile.
-- **Activities:** choose power/input actions, delays and remote button assignments.
-- **Settings:** approve controllers, export backups, change Wi-Fi and configure optional MQTT/Home Assistant.
+The interface is at `/go/`; the hub's plain address and bookmarks of the original pages lead there.
+
+- **Activities:** start, stop and use an activity's remote.
+- **Devices:** a remote for each device, with its assigned buttons first and all commands searchable.
+- **Setup > Devices:** add IR profiles, import files, learn commands, assign buttons, add a Roku or pair a supported Bluetooth profile.
+- **Setup > Activities:** choose power/input actions, delays, the volume device, the order and the remote layout.
+- **Setup > Settings:** approve controllers, export backups, change Wi-Fi and configure optional MQTT/Home Assistant.
+- **Setup > Software update:** install a signed release.
 
 For Home Assistant remote commands, long presses and MQTT discovery, see
 [Home Assistant setup](docs/HOME_ASSISTANT.md).
@@ -100,7 +104,7 @@ listeners are restricted to loopback. See [Security](docs/SECURITY.md) and
 
 ## Development
 
-Edit the separate HTML/CSS/JavaScript in `payload/www/`, Lua in
+Edit the interface (`go.html`, `go.css`, `go.js`, `profiles.js`) in `payload/www/`, Lua in
 `payload/core/` and `payload/mqtt/`, and native code in `payload/source/`.
 There are no runtime CDNs, external fonts, Node/Python services or database
 server on the hub. Backups, keys, firmware dumps and proprietary stock files

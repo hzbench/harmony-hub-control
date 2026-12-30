@@ -14,7 +14,7 @@ The first supported hardware is the verified Harmony Hub on firmware 4.15.600.
 ## Product Purpose
 
 Keep the hub useful without a Logitech account or an always-on computer.
-Daily use opens directly to the last-used device and its familiar controls.
+Daily use opens to the activities, each with its own remote.
 
 ## Operating Context
 
@@ -34,7 +34,7 @@ physical hub is available; development must not factory-reset it.
 
 ## Brand Commitments
 
-Four destinations: Remote, Devices, Activities, Settings. Restrained light and
+Three destinations: Activities, Devices, Setup. Restrained light and
 dark themes, system fonts and Lucide icons. Plain labels, no dashboard metrics
 or setup panels mixed into the remote. The user explicitly approved this flow.
 

@@ -4,7 +4,7 @@
 // remotes and the layout editor each register themselves in later steps).
 const $ = id => document.getElementById(id);
 // state.online: null = connecting (first load / retrying), true, false.
-// Falsy for null and false, so `!state.online` guards behave like app.js's.
+// Falsy for null and false, so `!state.online` covers both.
 // gate: the pairing or first-run screen (a key of GATES) shown instead of the address, or ''.
 // draft: the new device being set up; retry: what "Try another profile" needs; pick: a profile chosen for a saved device.
 const state = {gate:'', session:null, config:null, devices:[], online:null, hold:null, draft:null, retry:null, pick:null};
@@ -102,8 +102,7 @@ async function api(path, body) {
   }
   finally {clearTimeout(timeout);}
 }
-// Same polling contract as app.js's operation(): resolves with the finished
-// operation, throws if the hub reports it failed.
+// Resolves with the finished operation, throws if the hub reports it failed.
 async function operation(id, seconds=45) {
   const deadline=Date.now()+seconds*1000;
   while(Date.now()<deadline) {
@@ -117,6 +116,7 @@ async function operation(id, seconds=45) {
   await api('operations',{id,action:'cancel'});throw Error('Operation timed out and was cancelled.');
 }
 async function loadDevices() {
+  const listRevision = state.config?.revision;
   const inventory=await api('devices'), bluetooth=await api('bluetooth/devices');
   // Built aside and swapped in whole: this runs again on every reconnect, and a remote that is already on screen
   // looks its devices up here, so the list must never be half filled while the requests are in flight.
@@ -128,6 +128,7 @@ async function loadDevices() {
   state.devices=list;
   // The devices decide what the lock-screen buttons press (a removed Roku, say), so the app hears again.
   announceRunning();
+  state.devicesRevision = listRevision;
 }
 
 const SCREEN_HANDLERS = ['onclick','onpointerdown','onpointermove','onpointerup','onpointercancel','onpointerleave','oncontextmenu','onkeydown','onsubmit','onchange','oninput'];
@@ -320,7 +321,7 @@ function renderSetup(ctx) {
   };
 }
 // ---- Settings ----
-// The theme is this browser's own choice, kept under the same key as the original UI.
+// The theme is this browser's own choice.
 const THEME_KEY = 'harmony-theme', THEMES = [['system','System'],['light','Light'],['dark','Dark']];
 const currentTheme = () => readLocal(THEME_KEY,'system');
 function applyTheme() {const root = document.documentElement;if(root)root.dataset.theme = currentTheme();}
@@ -391,9 +392,11 @@ async function restoreBackup(file) {
   // This page can have been open for days, so the revision is read now: the hub refuses an old one.
   const {revision} = await api('configuration');
   await api('backups/restore',{backup, revision});
-  state.config = await api('configuration');
-  announceHub();
-  await loadDevices();
+  try {
+    state.config = await api('configuration');
+    announceHub();
+    await loadDevices();
+  } catch {return notice('Setup restored, but the page could not refresh. Reload it to see the result.',true);}
   notice('Setup restored.');
 }
 function renderBackups(ctx) {
@@ -427,9 +430,13 @@ function renderMqtt(ctx) {
     ${settingField('Broker','mqtt-host')}${settingField('Port','mqtt-port','type="number" inputmode="numeric" value="1883" min="1" max="65535"')}
     ${settingField('Username','mqtt-user')}${settingField('Password','mqtt-password','type="password"')}
     <small>The hub never shows the saved password. Leave it blank to keep it.</small>
-    <button class="save-button" type="submit" id="mqtt-save">Save integration</button></form>`;
+    <button class="save-button" type="submit" id="mqtt-save" disabled>Save integration</button>
+    <button class="card-button" type="button" data-mqtt-retry hidden>Try again</button></form>`;
+  let loaded = false;
+  ctx.content.onclick = event => {if(event.target.closest('[data-mqtt-retry]'))return renderMqtt(ctx);};
   ctx.content.onsubmit = async event => {
     event.preventDefault();
+    if(!loaded)return;
     await runOnce($('mqtt-save'),async()=>{
       const mqtt = await api('integrations/mqtt',{enabled:$('mqtt-enabled').checked, host:$('mqtt-host').value, port:Number($('mqtt-port').value), username:$('mqtt-user').value, password:$('mqtt-password').value});
       showMqttStatus(mqttStatusText(mqtt));notice('MQTT settings saved.');
@@ -440,9 +447,11 @@ function renderMqtt(ctx) {
     showMqttStatus(mqttStatusText(mqtt));
     $('mqtt-enabled').checked = !!mqtt.enabled;$('mqtt-host').value = mqtt.broker?.host||'';
     $('mqtt-port').value = mqtt.broker?.port||1883;$('mqtt-user').value = mqtt.broker?.username||'';
+    loaded = true;$('mqtt-save').disabled = false;
   }).catch(error=>{
     if(currentRoute().name!=='mqtt')return;
     showMqttStatus('MQTT connection status unavailable');notice(error.message,true);
+    const retry = ctx.content.querySelector?.('[data-mqtt-retry]');if(retry)retry.hidden = false;
   });
 }
 // The network the hub is on now: name, address, and its state while it is not yet connected.
@@ -485,15 +494,16 @@ function renderWifi(ctx) {
   };
   ctx.content.onclick = async event => {
     const button = event.target.closest('[data-confirm-wifi]');
-    if(button)await runOnce(button,async()=>{await api('network/confirm',{});notice('New Wi-Fi connection confirmed.');});
+    if(button)await runOnce(button,async()=>{await api('network/confirm',{});notice('New Wi-Fi connection confirmed.');await status();});
   };
-  return api('network/status').then(net=>{
+  const status = () => api('network/status').then(net=>{
     if(currentRoute().name!=='wifi')return;
     const health = wifiHealthText(net), events = wifiLogHtml(net);
     $('wifi-status').textContent = wifiStatusText(net);
     $('wifi-health').textContent = health;$('wifi-health').hidden = !health;
     $('wifi-events').innerHTML = events;$('wifi-log').hidden = !events;
   },()=>{if(currentRoute().name==='wifi')$('wifi-status').textContent = 'The current network could not be read.';});
+  return status();
 }
 function renderRecovery(ctx) {
   if(!owner())return refuseSettings(ctx);
@@ -802,7 +812,7 @@ async function refreshDevices() {
   // the hub can still refuse what it saves. An answer that was overtaken by a save is older than what the page has.
   const fresh = await api('configuration');
   await loadDevices();
-  if(!(fresh.revision<state.config?.revision))state.config = fresh;
+  if(!(fresh.revision<state.config?.revision)){state.config = fresh;state.devicesRevision = fresh.revision;}
 }
 // One revision-checked write. Without a `revision` it uses the hub's current one: this page can have been open for
 // days, and adding or removing something overwrites nobody's work. The write is reported as done even if reading the
@@ -891,7 +901,7 @@ function renderDeviceEdit(ctx) {
   const device = ownDevice(ctx);if(!device)return;
   if(device.transport==='roku')return go('#/roku','',{replace:true});   // changed on its own screen
   searchFor = '';   // Find profile starts again from this device
-  const bluetooth = device.transport==='bluetooth', id = escape(device.id), revision = state.config.revision, source = state.config.deviceSetup?.[device.id]?.source;
+  const bluetooth = device.transport==='bluetooth', id = escape(device.id), revision = Math.min(state.devicesRevision ?? state.config.revision, state.config.revision), source = state.config.deviceSetup?.[device.id]?.source;
   const to = name => routeHash(name,device.id);
   ctx.setTitle(device.name);
   ctx.content.innerHTML = `<form class="card-form" id="device-form">${inputField('Name','device-name',device.name,'required maxlength="100"')}
@@ -963,6 +973,7 @@ const draftStarted=()=>!!(state.draft&&(state.draft.commands?.length||state.draf
 let setupSeen = false;   // a setup was opened since the page loaded, so its steps can be in the Back history
 function startSetup() {setupSeen = true;state.retry = null;profileSearch = {};return {};}
 function discardSetup() {
+  if(state.draft?.saving){notice('Still saving the device. Wait for the hub to answer.',true);return false;}
   if(draftStarted()&&!confirm(DISCARD_SETUP))return false;
   state.draft = null;return true;
 }
@@ -970,6 +981,7 @@ function cancelSetup() {if(discardSetup())go('#/manage');}
 // The address changed: Back, a link or the back arrow. Leaving an unsaved setup asks first; declining puts its step back.
 function routeChanged() {
   if(!state.config||state.gate)return;
+  if(location.hash!==shownHash&&!mayLeave()){history.pushState(null,'',shownHash);return;}
   if(state.draft&&!inSetup(currentRoute())&&!discardSetup()){history.pushState(null,'',setupHash);return;}
   show();
 }
@@ -1045,6 +1057,7 @@ function renderAddDetails(ctx) {
   ctx.content.onclick = event => {if(event.target.closest('[data-cancel-setup]'))cancelSetup();};
   ctx.content.onsubmit = event => {
     event.preventDefault();keep();
+    if(!draft.manufacturer||!draft.model)return notice('Enter a brand and a model.',true);
     if(learn)return go('#/add-review');
     return work($('details-next'),'Loading…',async here=>{
       const {text, path, source, from} = draft.pending, read = await readProfile(draft.pending);
@@ -1094,7 +1107,9 @@ function renderPickCommands(ctx) {
       return go('#/add-review');
     }
     return work($('accept-profile'),'Saving…',async here=>{
-      const {stale} = await saveChange('commands/import',{deviceId:device.id, payload:profilePayload(commands)});
+      const before = commandNames(device.id);
+      let {stale} = await saveChange('commands/import',{deviceId:device.id, payload:profilePayload(commands)});
+      stale = !(await addButtons(device.id,before)) || stale;
       state.pick = {};
       if(here())goSaved(editHash(device),'Commands saved locally',stale,{replace:true});
     });
@@ -1117,7 +1132,6 @@ function renderImportProfile(ctx) {
     } catch(error) {if(here())notice(error.message,true);}
   };
 }
-// The search below, up to renderFindProfile, is the same code as in app.js (test_go_shell.mjs fails if they drift).
 const profileNorm=value=>String(value).toLowerCase().replace(/[^a-z0-9]/g,'');
 function profileTitle(path) {return path.split('/').pop().replace(/\.(ir|csv|json|lircd?|conf|girr)$/i,'').replace(/_/g,' ');}
 // The community index (Flipper-IRDB) is a git tree. Hand-curated profiles are Category/Brand/Model.ir (a few have
@@ -1422,15 +1436,25 @@ function renderAddReview(ctx) {
     try {
       const payload = {action:'create-profile',transport:'ir',name:draft.name,manufacturer:draft.manufacturer,model:draft.model,type:draft.type,payload:profilePayload(draft.commands),layout:draft.layout,source:draft.source||''};
       if(new TextEncoder().encode(JSON.stringify(payload)).length>CREATE_LIMIT_BYTES)throw Error('Selected commands exceed the hub request limit. Choose fewer commands.');
-      const {result, stale} = await saveChange('devices',payload);
+      draft.revision ??= (await api('configuration')).revision;
+      let saved;
+      try {saved = await saveChange('devices',payload,draft.revision);}
+      catch(error) {
+        // An answer from the hub means nothing was saved. Without one it may have been, so the revision is kept.
+        if(error.status&&error.status!==409){delete draft.revision;throw error;}
+        if(error.status!==409)throw error;
+        delete draft.revision;await refreshDevices().catch(()=>{});
+        throw Error('The hub’s setup changed. Check Devices for this one before saving again.');
+      }
+      const {result, stale} = saved;
       // Someone who has left the setup by now is told, but not taken anywhere.
       const open = state.draft===draft&&inSetup(currentRoute());
       if(state.draft===draft)state.draft = null;
+      // If the test finds no response, "Try another profile" needs the details entered and the profiles already tried.
+      if(open)state.retry = draft.flow==='profile'?{deviceId:result.deviceId,tried:[...(state.retry?.tried||[]),draft.profilePath].filter(Boolean),
+        details:{nameInput:draft.nameInput||'',name:draft.name,manufacturer:draft.manufacturer,model:draft.model,type:draft.type,typeKnown:draft.typeKnown}}:null;
       if(stale)return open ? goSaved('#/manage','Device saved',true,{replace:true}) : notice(`Device saved, ${NOT_REFRESHED}`,true);
       if(!open)return notice('Device saved. No commands were sent.');
-      // If the test finds no response, "Try another profile" needs the details entered and the profiles already tried.
-      state.retry = draft.flow==='profile'?{deviceId:result.deviceId,tried:[...(state.retry?.tried||[]),draft.profilePath].filter(Boolean),
-        details:{nameInput:draft.nameInput||'',name:draft.name,manufacturer:draft.manufacturer,model:draft.model,type:draft.type,typeKnown:draft.typeKnown}}:null;
       if(test)go(routeHash('test-device',result.deviceId),'',{replace:true});
       else go(routeHash('device',result.deviceId),'Device saved. No commands were sent.',{replace:true});
     } catch(error) {
@@ -1501,11 +1525,27 @@ async function tryAnotherProfile(device, here) {
   if(deviceInUse(device.id))throw Error('An activity uses this device. Remove it there first, or keep it.');
   await saveChange('devices',{action:'delete',deviceId:device.id,transport:device.transport||'ir'},state.config.revision);
   state.retry = {...retry,deviceId:null};
-  if(!here())return;
   setupSeen = searchAgain = true;state.draft = {flow:'profile',...retry.details,detailsLocked:true};
+  if(!here())return;
   go('#/find-profile','Removed. Choose another profile; your details are kept.',{replace:true});
 }
 // ---- Commands of a saved device ----
+const commandNames = id => (state.devices.find(d=>d.id===id)?.commands||[]).map(c=>c.name);
+// A device with saved buttons gets one for each new command that fills an empty control. Only new commands count, so a
+// button the owner removed stays removed. False if that could not be saved; the command itself already is.
+async function addButtons(id, before) {
+  const added = (state.devices.find(d=>d.id===id)?.commands||[]).filter(c=>!before.includes(c.name));
+  if(!state.config.layouts?.[id]||!added.length)return true;
+  try {
+    await saveConfiguration(config=>{
+      const layout = config.layouts?.[id];
+      const rows = defaultLayout(added).filter(row=>layout&&!layout.some(b=>b.slot===row.slot));
+      if(!rows.length)return false;
+      layout.push(...rows);
+    });
+    return true;
+  } catch {return false;}
+}
 function renderLearn(ctx) {
   const device = ownDevice(ctx,'ir');if(!device)return;
   ctx.content.innerHTML = `<form class="card-form" id="learn-form">${inputField('Command name','learn-name','','required maxlength="96"')}
@@ -1531,7 +1571,9 @@ function renderLearn(ctx) {
     event.preventDefault();
     return work($('save-learned'),'Saving…',async here=>{
       const mode = $('learn-mode').value, code = $('learn-code').value;
-      const {stale} = await saveChange('commands/save',{deviceId:device.id,name:$('learn-name').value,mode,protocol:$('learn-protocol').value,nec:mode==='nec'?code:'',keycode:mode==='keycode'?code:'',raw:$('learn-raw').value});
+      const before = commandNames(device.id);
+      let {stale} = await saveChange('commands/save',{deviceId:device.id,name:$('learn-name').value,mode,protocol:$('learn-protocol').value,nec:mode==='nec'?code:'',keycode:mode==='keycode'?code:'',raw:$('learn-raw').value});
+      stale = !(await addButtons(device.id,before)) || stale;
       if(here())goSaved(editHash(device),'Command saved',stale,{replace:true});
     });
   };
@@ -1558,7 +1600,7 @@ function renderDeviceButtons(ctx) {
   const rows = structuredClone(saved(state.config)||defaultLayout(device.commands));
   const options = selected => `<option value="">Choose command</option>${device.commands.map(c=>`<option value="${escape(c.name)}"${c.name===selected?' selected':''}>${escape(c.name)}</option>`).join('')}`;
   const draw = () => {
-    ctx.content.innerHTML = `<form id="layout-form" class="pick-form"><p class="edit-hint">These are the buttons of the original remote page. The remote here always shows every command.</p>
+    ctx.content.innerHTML = `<form id="layout-form" class="pick-form"><p class="edit-hint">These buttons come first on this device’s remote, with the labels given here. Commands without a button stay under All commands.</p>
       ${rows.map((r,i)=>`<div class="card-form assignment"><div class="row-tools"><select aria-label="Remote control" data-slot="${i}">${CONTROLS.map(([slot,label])=>`<option value="${slot}"${slot===r.slot?' selected':''}>${label}</option>`).join('')}</select>${rowTool('up',i,'ChevronUp','Move up',!i)}${rowTool('down',i,'ChevronDown','Move down',i===rows.length-1)}${rowTool('unassign',i,'Minus','Remove assignment')}</div>
         <div class="fields"><input aria-label="Button label" data-label="${i}" value="${escape(r.label)}" maxlength="64" autocomplete="off"><select aria-label="Command" data-assign="${i}">${options(r.command)}</select></div></div>`).join('')}
       <button class="add-row" type="button" data-add-assignment>${icon('Plus')}Assign a button</button>
@@ -1568,7 +1610,10 @@ function renderDeviceButtons(ctx) {
   ctx.content.oninput = event => {const label = event.target.closest('[data-label]');if(label)rows[+label.dataset.label].label = label.value;};
   ctx.content.onchange = event => {
     const slot = event.target.closest('[data-slot]'), command = event.target.closest('[data-assign]');
-    if(slot)rows[+slot.dataset.slot].slot = slot.value;else if(command)rows[+command.dataset.assign].command = command.value;
+    const row = slot ? rows[+slot.dataset.slot] : command ? rows[+command.dataset.assign] : null;if(!row)return;
+    const filledIn = !ownLabel(row);
+    if(slot)row.slot = slot.value;else row.command = command.value;
+    if(filledIn){row.label = defaultLayout([{name:row.command}]).find(b=>b.slot===row.slot)?.label||CONTROLS.find(c=>c[0]===row.slot)[1];draw();}
   };
   ctx.content.onclick = event => {
     const up = event.target.closest('[data-up]'), down = event.target.closest('[data-down]'), remove = event.target.closest('[data-unassign]');
@@ -1599,9 +1644,15 @@ const OWNER_ONLY_ACTIVITIES = 'Only the hub owner can add or change activities.'
 const MAX_ACTIONS = 32;
 const LEAVE_MESSAGE = 'Leave without saving? Your changes will be lost.';
 // Asks before the back arrow, or the phone's Back in the app, leaves a screen while `dirty()`.
+// Asks once: after a yes nothing asks again, whichever way the screen is then left.
+function mayLeave() {
+  if(!unsaved?.())return true;
+  if(!confirm(LEAVE_MESSAGE))return false;
+  unsaved = null;return true;
+}
 function guardLeaving(dirty) {
-  leaveGuard = () => !dirty() || confirm(LEAVE_MESSAGE);
-  window.harmonyHandleBack = () => dirty() && !confirm(LEAVE_MESSAGE);
+  unsaved = dirty;leaveGuard = mayLeave;
+  window.harmonyHandleBack = () => !mayLeave();
 }
 function manageActivityRow(activity) {
   const name = escape(activity.name), remote = routeHash('activity',activity.id);
@@ -1645,20 +1696,29 @@ function activityStepHtml(step, group, index, count) {
   const ref = `${group}:${index}`, id = `${group}-${index}`;
   const select = (key, label, options) => `<div><label for="${id}-${key}">${label}</label><select id="${id}-${key}" data-step="${ref}" data-key="${key}">${options}</select></div>`;
   const device = select('deviceId','Device',stepDeviceOptions(step.deviceId));
-  const delay = `<div><label for="${id}-delayMs">${step.deviceId?'Delay after (ms)':'Delay (ms)'}</label><input id="${id}-delayMs" type="number" inputmode="numeric" min="0" max="30000" step="100" data-step="${ref}" data-key="delayMs" value="${escape(step.delayMs||0)}"></div>`;
+  const delay = `<div><label for="${id}-delayMs">${step.deviceId?'Delay after (ms)':'Delay (ms)'}</label><input id="${id}-delayMs" type="number" inputmode="numeric" min="0" max="30000" step="1" data-step="${ref}" data-key="delayMs" value="${escape(step.delayMs||0)}"></div>`;
   return `<div class="card-form assignment"><div class="row-tools"><span class="row-tools-label">Action ${index+1}</span>${rowTool('step-up',ref,'ChevronUp','Move action up',!index)}${rowTool('step-down',ref,'ChevronDown','Move action down',index===count-1)}${rowTool('step-remove',ref,'Minus','Remove action')}</div>
     <div class="fields">${step.deviceId?device+select('command','Command',stepCommandOptions(step.deviceId,step.command))+select('role','Action type',ACTION_TYPES.map(([value,label])=>optionHtml(value,label,value===(step.role||'command'))).join(''))+delay:device+delay}</div></div>`;
 }
 // With two or more devices that have volume, the owner says which one the phone's volume keys (and the lock-screen
 // volume buttons) drive; "Automatic" keeps the first device in the start steps. Stored as `volumeDeviceId` on the activity.
-function volumeChoiceHtml(value) {
+function volumeDevices(value) {
   const ids = [...new Set((value.steps||[]).map(s=>s.deviceId).filter(Boolean))];
   const hasVolume = d => d&&['volumeup','volumedown'].some(slot=>matchCommand(d.commands||[],CONTROLS.find(c=>c[0]===slot)[3]));
-  const options = ids.map(id=>state.devices.find(d=>d.id===id)).filter(hasVolume);
+  return ids.map(id=>state.devices.find(d=>d.id===id)).filter(hasVolume);
+}
+function volumeChoiceHtml(value) {
+  const options = volumeDevices(value);
   const stale = !!value.volumeDeviceId&&!options.some(d=>d.id===value.volumeDeviceId);
-  if(stale)delete value.volumeDeviceId;   // the device left the activity or lost its volume: back to Automatic
+  // A stale choice is shown as Automatic but kept while editing, so undoing the change brings it back. Saving drops it.
   if(options.length<2&&!stale)return '';
-  return `<div class="card-form"><h2>Volume keys</h2><label for="activity-volume">Device for the phone’s volume keys and the lock-screen volume buttons</label><select id="activity-volume">${optionHtml('','Automatic (first device with volume)',!value.volumeDeviceId)}${options.map(d=>optionHtml(d.id,d.name,d.id===value.volumeDeviceId)).join('')}</select>${stale?'<small>The device chosen before is no longer in this activity or has no volume commands, so Automatic is used.</small>':''}</div>`;
+  return `<div class="card-form"><h2>Volume keys</h2><label for="activity-volume">Device for the phone’s volume keys and the lock-screen volume buttons</label><select id="activity-volume">${optionHtml('','Automatic (first device with volume)',!value.volumeDeviceId||stale)}${options.map(d=>optionHtml(d.id,d.name,d.id===value.volumeDeviceId)).join('')}</select>${stale?'<small>The device chosen before is no longer in this activity or has no volume commands, so Automatic is used.</small>':''}</div>`;
+}
+// An arrow that reached the end is off: focus goes to the one pointing the other way.
+function focusControl(ctx, selector) {
+  let control = ctx.content.querySelector(selector);
+  if(control?.disabled)control = ctx.content.querySelector(selector.replace(/(up|down)=/,(_,way)=>way==='up'?'down=':'up='));
+  control?.focus();
 }
 const ACTION_GROUPS = [['steps','Start actions'],['exitSteps','Power-off actions']];
 // What this editor changes, as a string to compare. The remote layout is left out: it has its own editor.
@@ -1669,7 +1729,7 @@ function renderActivityEdit(ctx) {
   if(!adding&&!activity)return placeholder(ctx,'This activity no longer exists.');
   const value = structuredClone(activity||{id:'activity-'+Date.now().toString(36),name:'',steps:[],exitSteps:[]});
   value.steps ||= [];value.exitSteps ||= [];
-  const base = activityShape(value);
+  const base = activityShape(value), tried = [base];   // versions this editor may find on the hub as its own
   // `focus` is the control to go on from, as drawing replaces the one that was used.
   const draw = focus => {
     ctx.content.innerHTML = `<form id="activity-form" class="pick-form">
@@ -1679,7 +1739,7 @@ function renderActivityEdit(ctx) {
       ${ACTION_GROUPS.map(([group,title])=>`<h2 class="section-label">${title}</h2>${value[group].map((step,i)=>activityStepHtml(step,group,i,value[group].length)).join('')}<button class="add-row" type="button" data-add-step="${group}">${icon('Plus')}Add action</button>`).join('')}
       ${activity?'<div class="form-actions"><button class="card-button danger" type="button" data-delete-activity>Delete activity</button></div>':''}
       <div class="pinned"><div class="form-actions"><button class="save-button" type="submit" id="activity-save">Save activity</button><button class="card-button" type="button" data-cancel-activity>Cancel</button></div></div></form>`;
-    if(focus)ctx.content.querySelector(focus)?.focus();
+    if(focus)focusControl(ctx,focus);
   };
   draw();
   const start = activityShape(value), dirty = () => activityShape(value)!==start;
@@ -1713,7 +1773,7 @@ function renderActivityEdit(ctx) {
       const steps = value[add.dataset.addStep];
       if(steps.length>=MAX_ACTIONS)return notice('Activity has reached the action limit.',true);
       steps.push({kind:'delay',deviceId:'',command:'',transport:'ir',delayMs:500,role:'command'});draw(`[data-step="${add.dataset.addStep}:${steps.length-1}"]`);
-    } else if(event.target.closest('[data-cancel-activity]')){if(!dirty()||confirm('Discard your unsaved changes?'))go('#/manage-activities');}
+    } else if(event.target.closest('[data-cancel-activity]')){if(!dirty()||confirm('Discard your unsaved changes?')){unsaved=null;go('#/manage-activities','',{replace:true});}}
     else if(remove&&!remove.disabled&&confirm('Delete this local activity?'))return work(remove,'Deleting…',async here=>{
       await saveConfiguration(config=>{config.activities = (config.activities||[]).filter(a=>a.id!==value.id);});
       if(here())go('#/manage-activities','',{replace:true});
@@ -1723,13 +1783,15 @@ function renderActivityEdit(ctx) {
     event.preventDefault();
     return work($('activity-save'),'Saving…',async here=>{
       const mine = structuredClone(value);
+      if(mine.volumeDeviceId&&!volumeDevices(mine).some(d=>d.id===mine.volumeDeviceId))delete mine.volumeDeviceId;
+      tried.push(activityShape(mine));
       const done = await saveConfiguration(config=>{
         config.activities ||= [];
         const saved = config.activities.find(a=>a.id===mine.id);
         if(!saved&&activity)throw Error('This activity no longer exists on the hub.');
         if(!saved){config.activities.push(mine);return;}
         // Already the same as this version when an earlier try was saved but its answer got lost.
-        if(![base,activityShape(mine)].includes(activityShape(saved))&&!confirm('This activity was changed on another device since you started editing. Replace it with your version?'))return false;
+        if(!tried.includes(activityShape(saved))&&!confirm('This activity was changed on another device since you started editing. Replace it with your version?'))return false;
         // Only what is edited here: a remote layout changed meanwhile stays.
         Object.assign(saved,{name:mine.name,steps:mine.steps,exitSteps:mine.exitSteps});
         if(mine.volumeDeviceId)saved.volumeDeviceId = mine.volumeDeviceId;else delete saved.volumeDeviceId;
@@ -1745,13 +1807,13 @@ function renderActivityOrder(ctx) {
   const draw = focus => {
     ctx.content.innerHTML = `<form id="order-form" class="pick-form"><div class="command-list">${rows.map((r,i)=>`<div class="command-row"><span>${escape(r.name)}</span>${rowTool('up',i,'ChevronUp',`Move ${escape(r.name)} up`,!i)}${rowTool('down',i,'ChevronDown',`Move ${escape(r.name)} down`,i===rows.length-1)}</div>`).join('')}</div>
       <div class="pinned"><div class="form-actions"><button class="save-button" type="submit" id="order-save">Save order</button><button class="card-button" type="button" data-cancel-order>Cancel</button></div></div></form>`;
-    if(focus)ctx.content.querySelector(focus)?.focus();
+    if(focus)focusControl(ctx,focus);
   };
   draw();
   guardLeaving(()=>order()!==start);
   ctx.content.onclick = event => {
     const up = event.target.closest('[data-up]'), down = event.target.closest('[data-down]');
-    if(event.target.closest('[data-cancel-order]'))return go('#/manage-activities');
+    if(event.target.closest('[data-cancel-order]')){unsaved=null;return go('#/manage-activities','',{replace:true});}
     if(!up&&!down)return;
     const i = +(up?up.dataset.up:down.dataset.down), j = up?i-1:i+1;
     [rows[i],rows[j]] = [rows[j],rows[i]];draw(`[data-${up?'up':'down'}="${j}"]`);
@@ -1830,9 +1892,8 @@ function deviceRow(device) {
 function renderDevices(ctx) {
   ctx.content.innerHTML = `<div class="list">${state.devices.map(deviceRow).join('')||emptyList('devices','Add one under Setup › Devices.')}</div>`;
 }
-// [slot, label, icon, command-name aliases]. Slot, label and aliases must match
-// app.js's `controls` (test_go_shell.mjs fails if they drift); only the icon
-// column is this UI's own.
+// [slot, label, icon, command-name aliases]. Saved button layouts name these slots, and Home Assistant matches
+// names by the same aliases (custom_components/harmony_owner/matching.py), so test_go_shell.mjs pins them.
 const CONTROLS = [
   ['power','Power','Power',['power','powertoggle','onoff']],
   ['poweron','Power on','Power',['poweron','on']],
@@ -2005,25 +2066,62 @@ function remoteHtml(screen) {
   return {body, pinned: pinned.length ? pinnedRowHtml(pinned) : ''};
 }
 
-// A device remote shows every command the device has, exactly once: the usual
-// controls first (power, cross, back/input/mute), everything else in "All commands".
-function deviceRemoteHtml(device) {
-  const entry = name => ({cell:{deviceId:device.id,command:name},control:controlFor(name)});
-  const slot = key => {const cmd=matchCommand(device.commands||[],CONTROLS.find(c=>c[0]===key)[3]);return cmd&&entry(cmd.name);};
+// What a control sends on a device's own remote. The buttons saved under Assign buttons decide; a control left out
+// there has no command here. A device without saved buttons is matched by command name.
+function assignedCommand(device, slot) {
+  const control = CONTROLS.find(c=>c[0]===slot), layout = state.config?.layouts?.[device.id], commands = device.commands||[];
+  if(!layout)return {command:matchCommand(commands,control[3])?.name, label:control[1]};
+  const row = layout.find(b=>b.slot===slot);
+  return {command:commands.find(c=>c.name===row?.command)?.name, label:row?.label||control[1]};
+}
+// A label the owner typed, or '' for one that was filled in by itself.
+const ownLabel = ({slot, label, command}) => label&&label!==CONTROLS.find(c=>c[0]===slot)?.[1]&&label!==defaultLayout([{name:command}]).find(b=>b.slot===slot)?.label ? label : '';
+// A device remote shows every command the device has: the usual controls first (power, cross, back/input/mute),
+// everything else in "All commands", assigned buttons before the rest.
+function deviceRemoteParts(device) {
+  const commands = device.commands||[], layout = state.config?.layouts?.[device.id]||[];
+  const withLabel = (control, label) => [control[0],label,control[2],control[3]];
+  const slot = key => {
+    const {command, label} = assignedCommand(device,key);
+    return command&&{cell:{deviceId:device.id,command},control:withLabel(CONTROLS.find(c=>c[0]===key),label)};
+  };
   const shown = new Set(), use = e => {if(e)shown.add(e.cell.command);return e;};
   const on = slot('poweron')||slot('power'), off = slot('poweroff');
-  const power = [on&&[on,on.control[0]==='power'?'Power':'On'], off&&[off,'Off']].filter(Boolean);
-  let html = power.length ? `<div class="cells power" data-columns="${power.length}">${power.map(([e,text])=>cellButton(use(e),'',`${icon('Power')}<span class="cell-label">${text}</span>`)).join('')}</div>` : '';
+  const powerText = (e, text) => ownLabel({slot:e.control[0],label:e.control[1],command:e.cell.command})||text;
+  const power = [on&&[on,powerText(on,on.control[0]==='power'?'Power':'On')], off&&[off,powerText(off,'Off')]].filter(Boolean);
+  let main = power.length ? `<div class="cells power" data-columns="${power.length}">${power.map(([e,text])=>cellButton(use(e),'',`${icon('Power')}<span class="cell-label">${escape(text)}</span>`)).join('')}</div>` : '';
   const pick = Object.fromEntries(CROSS.map(key=>[key,slot(key)]));
-  if(['up','down','left','right'].every(key=>pick[key])) html += crossHtml(Object.fromEntries(Object.entries(pick).map(([key,e])=>[key,use(e)])));
+  if(['up','down','left','right'].every(key=>pick[key])) main += crossHtml(Object.fromEntries(Object.entries(pick).map(([key,e])=>[key,use(e)])));
   const row = ['back','input','mute'].map(slot).filter(Boolean);
-  if(row.length) html += `<div class="cells" data-columns="3">${row.map(e=>cellButton(use(e))).join('')}</div>`;
-  const rest = (device.commands||[]).filter(c=>!shown.has(c.name));
-  if(rest.length) html += `<div class="section-label">All commands</div><div class="cells all" data-columns="4">${rest.map(c=>{const e=entry(c.name);return cellButton(e,'',NAMED_IN_LIST.includes(e.control?.[0])?`<span class="cell-text">${escape(e.control[1])}</span>`:'');}).join('')}</div>`;
-  return html;
+  if(row.length) main += `<div class="cells" data-columns="3">${row.map(e=>cellButton(use(e))).join('')}</div>`;
+  // In the list an assigned command has its control's icon, or the owner's own label.
+  const listed = ({name}) => {
+    const assigned = layout.find(b=>b.command===name), control = assigned&&CONTROLS.find(c=>c[0]===assigned.slot);
+    const e = {cell:{deviceId:device.id,command:name},control:control?withLabel(control,assigned.label||control[1]):controlFor(name)};
+    const text = (control&&ownLabel(assigned))||(NAMED_IN_LIST.includes(e.control?.[0])?e.control[1]:'');
+    return {name, label:e.control?.[1]||name, html:cellButton(e,'',text?`<span class="cell-text">${escape(text)}</span>`:'')};
+  };
+  const place = c => {const i = layout.findIndex(b=>b.command===c.name);return i<0?layout.length:i;};
+  const all = [...commands].sort((a,b)=>place(a)-place(b)).map(listed);
+  return {main, all, rest:all.filter(c=>!shown.has(c.name))};
+}
+const SEARCH_FROM = 9;   // more than two rows of further commands get a search box
+const cellsOf = list => list.map(c=>c.html).join('');
+function deviceRemoteHtml(device) {
+  const {main, rest} = deviceRemoteParts(device);
+  if(!rest.length)return main;
+  const search = rest.length<SEARCH_FROM ? '' : '<input id="command-search" class="command-search" type="search" placeholder="Search commands" aria-label="Search commands" autocomplete="off" autocapitalize="none" spellcheck="false">';
+  return `${main}<div class="section-label">All commands</div>${search}<div id="command-list" class="cells all" data-columns="4">${cellsOf(rest)}</div>`;
+}
+// Fills the list with the commands whose name or label has `query` in it, the ones shown further up included.
+function searchCommands(device, query) {
+  const wanted = query.trim().toLowerCase(), list = $('command-list'), {all, rest} = deviceRemoteParts(device);
+  stopHold(false);   // the button being held is about to go
+  list.innerHTML = !wanted ? cellsOf(rest) : cellsOf(all.filter(c=>c.name.toLowerCase().includes(wanted)||c.label.toLowerCase().includes(wanted)))||'<p class="no-results">No matching commands.</p>';
+  bindCommands(list);
 }
 
-// --- command sending (same tap / press-and-hold behaviour as app.js) ---
+// --- command sending ---
 // A button whose device is not in the list (the hub no longer has it, or the list is being reloaded): say so and
 // look again, rather than failing on the missing device. Not boot(): that redraws the screen and clears the notice.
 function deviceMissing() {
@@ -2174,7 +2272,7 @@ async function sendVolume(press) {
 
 // Android wrapper hook (MainActivity.onKeyDown): the volume keys act on the
 // running activity. A volume cell on its screen wins (first one whose device
-// and command still exist, as in app.js); the new editor can't place volume,
+// and command still exist); the editor can't place volume,
 // so otherwise fall back to the first start-step device with a volume command.
 // A device the owner chose for the activity (Setup > Activities) owns the volume keys and Mute, ahead of everything
 // below. If it was deleted or has lost its volume commands, the choice is ignored and the order below applies.
@@ -2217,7 +2315,10 @@ function hardwareTarget(direction) {
   // On a device remote the keys drive that device, if it has a volume command;
   // otherwise (or elsewhere) they drive the running activity.
   const device=route.name==='device'&&state.devices.find(d=>d.id===route.params[0]);
-  return (device&&volumeTarget({steps:[{deviceId:device.id}]},slot))||(activeActivity()&&volumeTarget(activeActivity(),slot))||null;
+  const command=device&&assignedCommand(device,slot).command;
+  if(command)return {device,command};
+  const fallback = activeActivity()&&volumeTarget(activeActivity(),slot);
+  return fallback&&!(fallback.device===device&&state.config.layouts?.[device.id]) ? fallback : null;
 }
 // One tap per call, for app versions that do not report the key's release.
 window.harmonyHardwareVolume = function(direction) {
@@ -2263,6 +2364,10 @@ function renderDeviceRemote(ctx) {
   const typing=keyboardButton(device);
   ctx.content.innerHTML=`<div class="remote">${html||'<div class="placeholder"><p>This device has no commands yet.</p></div>'}</div>${typing?`<div class="pinned">${typing}</div>`:''}`;
   bindCommands(ctx.content);bindKeyboard(ctx);
+  ctx.content.oninput=event=>{
+    const search=event.target.closest('#command-search');
+    if(search)searchCommands(state.devices.find(d=>d.id===device.id)||device,search.value);
+  };
 }
 function renderActivityRemote(ctx) {
   const activity=(state.config.activities||[]).find(a=>a.id===ctx.params[0]);
@@ -2695,6 +2800,7 @@ function presentSheet(sheet, html, onClick, onChange=null) {
   sheet.onclose = () => {if(sheetPushed){sheetPushed = false;history.back();}};
   window.onpopstate = () => {if(sheet.open){sheetPushed = false;sheet.close();}};
 }
+let unsaved = null, shownHash = '';  // whether this screen holds unsaved work, and its address
 let leaveGuard = null;  // asked before the back arrow leaves a screen; false keeps you there
 function renderEditor(ctx) {
   const id = ctx.params[0];
@@ -2717,12 +2823,12 @@ function renderEditor(ctx) {
   };
   // A new edit makes any earlier "Saved." message untrue.
   const changed = focus => {notice('');draw(focus);};
-  leaveGuard = () => layoutShape(draft)===base || confirm(LEAVE_MESSAGE);
+  unsaved = () => layoutShape(draft)!==base;leaveGuard = mayLeave;
   // The Android app asks the page before it acts on the hardware Back key: true
   // means the page dealt with it (closed the add sheet, or the user chose to stay).
   window.harmonyHandleBack = () => {
     if(sheet.open){sheet.close();return true;}
-    return layoutShape(draft)!==base && !confirm(LEAVE_MESSAGE);
+    return !mayLeave();
   };
   const save = async () => {
     if(ui.saving||layoutShape(draft)===base)return;
@@ -2836,7 +2942,7 @@ function show() {
   if(inSetup({name,params}))setupHash=location.hash;
   stopHold(false);
   for(const handler of SCREEN_HANDLERS)ctx.content[handler]=null;
-  ctx.actions.onclick=null;leaveGuard=null;
+  ctx.actions.onclick=null;leaveGuard=null;unsaved=null;shownHash=location.hash;
   window.onpopstate=null;window.harmonyHandleBack=null;sheetPushed=false;
   if($('sheet')){$('sheet').onclose=null;if($('sheet').open)$('sheet').close();}
   function setTitle(text) {$('title').textContent=text;document.title=text+' · Harmony Remote';}
@@ -2849,7 +2955,8 @@ function show() {
   document.body.dataset.screen = name;
   const remote = REMOTE_ROUTES.includes(name);
   // The editor's header already holds Help, Cancel and Save and would truncate its title, so it goes without the icon.
-  $('connection').hidden = name==='edit' || (remote ? false : (!!screen.parent || toolbarHasConnection()));
+  // Wi-Fi and reboot keep it on a child screen: it shows when the hub is back.
+  $('connection').hidden = name==='edit' || (remote ? false : ((!!screen.parent&&!['wifi','recovery'].includes(name)) || toolbarHasConnection()));
   try {window.HarmonyNative?.setToolbarVisible?.(!remote);window.HarmonyNative?.setConnection?.($('connection').dataset.state);} catch {/* no native bridge */}
   $('tabs').hidden = !!screen.parent||!!state.gate;
   $('tabs').querySelector('[data-tab=setup]').hidden = !setupHasContent();
@@ -2879,7 +2986,9 @@ function renderPairing(ctx) {
       <div class="form-actions"><button class="card-button" type="submit" name="pair-method" value="fallback">${claimed?'Request owner approval':'Claim ownership'}</button></div></div></details></form>`;
   ctx.content.onsubmit = event => {
     event.preventDefault();
-    const press = event.submitter, button = press?.value==='button', name = $('controller-name').value.trim(), code = claimed ? '' : $('claim-code').value;
+    const press = event.submitter, name = $('controller-name').value.trim(), code = claimed ? '' : $('claim-code').value;
+    // Enter submits with the first button, which is not what someone who typed a code means.
+    const button = press?.value==='button'&&!code.trim();
     writeLocal(CONTROLLER_NAME_KEY,name);
     return once(press||{},'Asking the hub…',async()=>{
       notice('');
@@ -2920,7 +3029,7 @@ function renderFirstSetup(ctx) {
 }
 // The pairing or first-run screen this browser needs, or '' for an established, set-up session.
 const gateFor = (session, config) => session.role==='unpaired' ? 'pairing' : session.role==='pending'||session.buttonPending ? 'waiting'
-  : session.role==='owner'&&config?.setupMode==='unselected' ? 'first-setup' : '';
+  : session.role==='owner'&&config&&(session.setupMode||config.setupMode)==='unselected' ? 'first-setup' : '';
 function openGate(gate) {
   if(gate!=='first-setup')state.config = null;
   state.gate = gate;show();
@@ -2938,6 +3047,8 @@ async function boot() {
     announceHub();
     await loadDevices();
     await syncHubActivity().catch(()=>{/* the list still shows the phone's own value */});
+    // A reconnect must not redraw over changes that are not saved yet.
+    if(unsaved?.()&&location.hash===shownHash){$('content').setAttribute('aria-busy','false');return;}
     if(!location.hash)history.replaceState(null,'',routeHash('activities'));
     show();
   } catch(error) {

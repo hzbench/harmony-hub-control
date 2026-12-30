@@ -25,8 +25,11 @@ already rooted Logitech Harmony Hub.
 
 - `payload/source/codex_webui.c`, `payload/source/local_api.h`: native web
   server and `/api/v1` API.
-- `payload/www/`: the HTML, CSS and JavaScript front end. `app.js` is the original
-  UI at `/`; `go.js` is the newer one at `/go/`.
+- `payload/www/`: the HTML, CSS and JavaScript front end. `go.html`, `go.css` and
+  `go.js` are the interface at `/go/`; `profiles.js` reads profile files and
+  `icons.svg` holds its icons. `index.html` and `app.js` only send `/` and the
+  original pages' addresses (`/#devices`, `/#activities`, `/#settings`) to `/go/`.
+  They and the unused `app.css` must stay: the updater requires them in a release.
 - `payload/core/localcore.lua`: local Lua core.
 - `payload/mqtt/codexmqtt.lua`: Home Assistant MQTT bridge.
 - `payload/scripts/init.sh`: hub boot startup for local services.
@@ -94,12 +97,12 @@ After changing web UI or runtime behavior:
 1. If you changed `payload/source/`, rebuild `payload/bin/` first (`docs/BUILD.md`);
    the installer uploads the prebuilt programs. Deploy with `install_webui.ps1` on Windows or `python3 install_webui.py` on Linux/macOS.
 2. Open `http://<hub-ip>:8080/` and pair the browser.
-3. Check the pages you changed, in the UI you changed: at `/` Remote, Devices,
-   Activities and Settings; at `/go/` Activities, Devices, Setup, the activity
-   remote, the remote editor, Roku, Software update, Settings (Controllers,
+3. Check the pages you changed: Activities, Devices, Setup, the activity
+   remote, a device remote (with its search), the remote editor, Roku, Software update, Settings (Controllers,
    Backups, Home Assistant, Wi-Fi, Reboot and recovery), Setup > Devices (add,
    edit, learn, test, Bluetooth, remote buttons), Setup > Activities (add, edit,
-   order, delete) and, in an unpaired browser, pairing.
+   order, delete), an old address such as `/#settings` and, in an unpaired
+   browser, pairing.
 4. Confirm an unpaired browser cannot control the hub.
 5. Import a small IR profile and check the supported and unsupported counts.
 6. Send one known-good IR command.
