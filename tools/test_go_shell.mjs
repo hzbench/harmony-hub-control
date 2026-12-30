@@ -2243,7 +2243,7 @@ console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do
   // Too much for one request is refused here.
   const kept=state.draft.commands;state.draft.commands=[row('Big',{raw:'F'.repeat(500001)})];await submit('setup-review','later');assert.deepEqual(note(),['Selected commands exceed the hub request limit. Choose fewer commands.','true']);assert.deepEqual(posts(),[]);state.draft.commands=kept;
   // A failed save keeps the draft; a second tap while saving sends nothing; the setup is over once saved.
-  answers['POST devices']=Error('Duplicate command.');await submit('setup-review','test');assert.deepEqual(note(),['Duplicate command.','true']);assert.ok(state.draft);assert.equal(posts().length,1);
+  answers['POST devices']=Object.assign(Error('Duplicate command.'),{status:400});await submit('setup-review','test');assert.deepEqual(note(),['Duplicate command.','true']);assert.ok(state.draft);assert.equal(posts().length,1);
   let release;hub.revision=60;answers['POST devices']=body=>new Promise(resolve=>release=()=>{ir=[...ir,{id:'7',name:body.name,manufacturer:'LG',model:'C5',type:'Television',commands:kept.map(c=>({name:c.name}))}];resolve({ok:true,deviceId:'7'});});
   calls.length=0;const saving=submit('setup-review','test');await settle();await submit('setup-review','test');assert.equal(el('save-test').disabled,true);
   context.location.hash='#/pick-commands';X.routeChanged();context.location.hash='#/add-review';X.routeChanged();await submit('setup-review','later');assert.equal(posts().length,1,'going back and forth does not unlock it');
