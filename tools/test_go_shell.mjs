@@ -2207,7 +2207,7 @@ console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do
   const parsedWith=[];context.window.harmonyParseProfile=(text,source,path)=>{parsedWith.push([text,source,path]);return J(parsed);};
   const tree=['TVs/LG/LG_C2.ir','TVs/LG/LG.ir','TVs/Sony/Sony_X1.ir'].map(path=>({type:'blob',path}));
   const fetched=[],realFetch=context.fetch;context.AbortSignal=AbortSignal;context.TextEncoder=TextEncoder;let github=()=>({ok:true,status:200,json:async()=>({tree})});
-  context.fetch=async url=>{fetched.push(url);return url.includes('api.github.com')?github(url):{ok:true,status:200,text:async()=>'profile text'};};
+  context.fetch=async url=>{fetched.push(url);return url.startsWith('https://api.github.com/')?github(url):{ok:true,status:200,text:async()=>'profile text'};};
   store.delete('harmony-sources');X.resetProfiles();
   await reset();await open('#/add-device');
   for(const link of ['find-profile','import-profile','add-learn'])assert.ok(content.innerHTML.includes(`href="#/${link}"`));assert.match(content.innerHTML,/<option value="roku">Roku \(on your network\)<\/option>/);
