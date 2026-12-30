@@ -181,7 +181,7 @@ dialog.sheet .add-row{width:100%}
 .event-list li{display:flex;flex-direction:column;gap:2px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
 .event-list strong{font-weight:600}
 /* These forms can be longer than the screen: the answer to a tap stays in view. */
-body:is([data-screen=manage],[data-screen=device-edit],[data-screen|=add],[data-screen|=find],[data-screen|=import],[data-screen|=pick],[data-screen|=test],[data-screen=learn],[data-screen=bluetooth-key],[data-screen=device-buttons],[data-screen=controllers],[data-screen=backups],[data-screen=mqtt],[data-screen=wifi]) #notice{position:sticky;top:0;z-index:4;min-height:30px;margin:0;padding:4px 20px;background:var(--bg)}
+body:is([data-screen=manage],[data-screen=manage-activities],[data-screen=activity-new],[data-screen=activity-edit],[data-screen=activity-order],[data-screen=device-edit],[data-screen|=add],[data-screen|=find],[data-screen|=import],[data-screen|=pick],[data-screen|=test],[data-screen=learn],[data-screen=bluetooth-key],[data-screen=device-buttons],[data-screen=controllers],[data-screen=backups],[data-screen=mqtt],[data-screen=wifi]) #notice{position:sticky;top:0;z-index:4;min-height:30px;margin:0;padding:4px 20px;background:var(--bg)}
 /* Devices: editing, setup steps and learning */
 a.add-row{text-decoration:none}
 a.row-action{color:var(--muted)}
@@ -236,3 +236,9 @@ p.card-status{margin:0;font-size:15px;color:var(--ink);overflow-wrap:anywhere}
 .source-problem{color:var(--danger);margin:0 4px;font-size:14px}
 #profile-results:empty{display:none}
 #profile-results .card-button{margin:0}
+/* Activities and first-run setup */
+.assignment .row-tools-label{color:var(--ink)}
+.assignment .fields{align-items:end}
+.command-row .row-tool{background:transparent}
+.assignment .row-tool:disabled,.command-row .row-tool:disabled{opacity:.35;cursor:default}
+.card-form.choices button{align-self:stretch;min-height:48px;margin:0}

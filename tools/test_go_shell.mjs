@@ -18,8 +18,8 @@ const el=id=>elements[id]||=({id,dataset:{},classList:{add(){},remove(){}},hidde
 const context=vm.createContext({document:{getElementById:el,title:'',body:{dataset:{}},addEventListener(type,fn,capture){(context.listeners||(context.listeners=[])).push({type,fn,capture});},createElement:tag=>({tagName:tag.toUpperCase()}),hidden:false},window:{addEventListener(type,fn){(this.listeners||(this.listeners=[])).push({type,fn});},scrollTo(){}},location:{hash:'',replace(url){context.replaced=url;},assign(url){context.assigned=url;}},history:{replaceState(){},pushState(){context.pushed=(context.pushed||0)+1;},back(){context.backed=(context.backed||0)+1;}},
   confirm:message=>{(context.confirmed||(context.confirmed=[])).push(message);return context.confirmAnswer!==false;},navigator:{vibrate(){context.vibrated=(context.vibrated||0)+1;}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},setTimeout:()=>0,clearTimeout(){},fetch:async()=>{throw new TypeError('offline');},AbortController,URL,structuredClone,atob});
 const inert=source.replace(/\n  boot\(\);\n\}\s*$/,'\n}');assert.notEqual(inert,source,'boot() auto-run not found');
-vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses,wifiStatusText,wifiHealthText,wifiEventText,wifiLogHtml,mqttStatusText,applyTheme,pollSession,routeChanged,resetProfiles(){profileIndex=undefined;profileIndexKey="";profileProblems=[];sourceEntries.clear();}};',context);
-const {parseRoute,routeHash,connection,state,needsFullUi,api,show}=context.exports;
+vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,gateFor,boot,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses,wifiStatusText,wifiHealthText,wifiEventText,wifiLogHtml,mqttStatusText,applyTheme,pollSession,routeChanged,resetProfiles(){profileIndex=undefined;profileIndexKey="";profileProblems=[];sourceEntries.clear();}};',context);
+const {parseRoute,routeHash,connection,state,gateFor,api,show}=context.exports;
 
 assert.deepEqual(JSON.parse(JSON.stringify(parseRoute(''))),{name:'activities',params:[]});
 assert.deepEqual(JSON.parse(JSON.stringify(parseRoute('#/devices'))),{name:'devices',params:[]});
@@ -105,13 +105,13 @@ await assert.rejects(api('session'));
 assert.equal(state.online,false);
 console.log('Connectivity icon cycles connecting/online/offline and a network failure flags offline');
 
-assert.equal(needsFullUi({role:'unpaired'}),true);
-assert.equal(needsFullUi({role:'pending'}),true);
-assert.equal(needsFullUi({role:'controller',buttonPending:true}),true);
-assert.equal(needsFullUi({role:'owner'},{setupMode:'unselected'}),true);
-assert.equal(needsFullUi({role:'owner'},{setupMode:'keep'}),false);
-assert.equal(needsFullUi({role:'controller'},{setupMode:'unselected'}),false);
-console.log('Pairing and first-run setup are handed to the original UI');
+assert.equal(gateFor({role:'unpaired'}),'pairing');
+assert.equal(gateFor({role:'pending'}),'waiting');
+assert.equal(gateFor({role:'controller',buttonPending:true}),'waiting');
+assert.equal(gateFor({role:'owner'},{setupMode:'unselected'}),'first-setup');
+assert.equal(gateFor({role:'owner'},{setupMode:'keep'}),'');
+assert.equal(gateFor({role:'controller'},{setupMode:'unselected'}),'');
+console.log('Pairing, waiting for approval and first-run setup each have their screen');
 
 // Drill-in screens get a back arrow and no tabs; tab screens the reverse. The connection icon is on tab
 // screens and on remotes (the app hides its toolbar there), but not on other drill-ins.
@@ -555,10 +555,10 @@ assert.equal(rc.actions.innerHTML,'');
 rc.params=['nope'];context.exports.renderActivityRemote(rc);assert.match(rc.content.innerHTML,/no longer exists/);
 console.log('Activity remote has no edit link in the header and copes with a missing activity');
 
-// The layout editor is part of editing an activity (in the original UI), and Back from it returns there.
+// The layout editor is part of editing an activity, and Back from it returns there.
 state.session={role:'owner'};
 context.location.hash='#/edit/watch';show();
-assert.equal(el('back').dataset.href,'/#activities');assert.equal(el('back').hidden,false);
+assert.equal(el('back').dataset.href,'#/activity-edit/watch');assert.equal(el('back').hidden,false);
 assert.equal('layouts' in context.exports.screens,false,'there is no separate Remote layouts screen');
 context.location.hash='#/activity/watch';show();
 assert.equal(el('back').dataset.href,'#/activities');assert.equal(context.document.body.dataset.reserveNotice,'true');assert.equal(context.document.body.dataset.screen,'activity','the screen name is on the body for per-screen styling');
@@ -1169,13 +1169,13 @@ console.log('Editor draws gaps as empty squares, lists every cell (including sta
   const pressCancel=ctx=>ctx.actions.onclick({target:{closest:sel=>sel==='[data-cancel]'?{}:null}});
   ({content,ctx}=setup(base0));
   assert.match(ctx.actions.innerHTML,/data-cancel/);
-  context.confirmed.length=0;pressCancel(ctx);assert.equal(context.confirmed.length,0,'clean: no prompt');assert.equal(context.assigned,'/#activities','cancel returns to the activity page in the original UI');context.assigned=undefined;
+  context.confirmed.length=0;pressCancel(ctx);assert.equal(context.confirmed.length,0,'clean: no prompt');assert.equal(context.location.hash,'#/activity-edit/w','cancel returns to editing the activity');
   context.location.hash='#/edit/w';
   down(content,slotBtn(content,'cells',0));advance(600);await settle();
   el('notice').textContent='Saved.';
   context.confirmAnswer=false;pressCancel(ctx);assert.deepEqual(layout(content,'cells'),{1:'Down',2:'Mute'});assert.equal(context.location.hash,'#/edit/w','declining stays put');
   context.confirmAnswer=true;pressCancel(ctx);
-  assert.equal(el('notice').textContent,'');assert.equal(context.assigned,'/#activities');context.assigned=undefined;
+  assert.equal(el('notice').textContent,'');assert.equal(context.location.hash,'#/activity-edit/w');
   assert.equal(posts.length,0);
   context.location.hash='#/edit/w';
 
@@ -1445,14 +1445,14 @@ console.log('Editing changes only a local draft in fixed slots; Save is one writ
   state.config={activities:[]};state.session={role:'owner'};context.location.hash='#/devices';show();
   assert.equal(content.onpointerdown,null);assert.equal(content.onkeydown,null);assert.equal(content.oncontextmenu,null);assert.equal(el('header-actions').onclick,null);assert.equal(X.getLeaveGuard(),null);
 }
-// Setup links to its own screens, and into the original pages, which still own activity steps.
+// Setup links to its own screens, none of them in the original pages.
 {
   const content={innerHTML:''};
   X.screens.setup.render({content,actions:{},params:[],setTitle(){}});
-  assert.deepEqual([...content.innerHTML.matchAll(/<a class="row-main" href="([^"]+)"/g)].map(m=>m[1]),['#/update','#/manage','/#activities','#/settings']);
+  assert.deepEqual([...content.innerHTML.matchAll(/<a class="row-main" href="([^"]+)"/g)].map(m=>m[1]),['#/update','#/manage','#/manage-activities','#/settings']);
   assert.match(content.innerHTML,/IR codes/);
 }
-console.log('Setup links to its own screens and into the original pages');
+console.log('Setup links to its own screens');
 // A controller (anyone paired who is not the owner) is shown only what they can use in Setup.
 {
   const render=()=>{const content={innerHTML:''};X.screens.setup.render({content,actions:{},params:[],setTitle(){}});return content;};
@@ -1474,10 +1474,12 @@ console.log('Setup links to its own screens and into the original pages');
   content=render();assert.match(content.innerHTML,/data-hub-address/);assert.match(content.innerHTML,/data-full-access/);
   await content.onclick({target:{closest:sel=>sel==='[data-hub-address]'?{}:null}});assert.equal(context.addressAsked,true);
 
-  // Get full access asks the hub, then hands this browser to the original UI to wait for the Pair button.
+  // Get full access asks the hub, then waits for the Pair button here, without leaving the page.
   seen.length=0;context.replaced=undefined;
   await content.onclick({target:{closest:sel=>sel==='[data-full-access]'?{}:null}});
-  assert.equal(seen[0],'controllers/upgrade');assert.equal(context.replaced,'/');
+  assert.equal(seen[0],'controllers/upgrade');assert.equal(context.replaced,undefined);
+  assert.equal(state.gate,'waiting');assert.match(el('content').innerHTML,/Press the hub’s Pair button/);assert.equal(el('tabs').hidden,true);
+  state.gate='';state.config={hubName:'Den',activities:[]};state.session={role:'control',csrf:'c'};
   context.api=async path=>{if(path==='controllers/upgrade')throw Error('Another browser is waiting for the Pair button.');return {};};
   await content.onclick({target:{closest:sel=>sel==='[data-full-access]'?{}:null}});
   assert.equal(el('notice').textContent,'Another browser is waiting for the Pair button.');assert.equal(el('notice').dataset.error,'true');
@@ -1491,7 +1493,7 @@ console.log('Setup links to its own screens and into the original pages');
 
   // The owner sees everything, and a role that changes while the page is open grows the owner rows without a reload.
   state.session={role:'owner',csrf:'c'};content=render();
-  assert.deepEqual(links(content.innerHTML),['#/update','#/manage','/#activities','#/settings']);
+  assert.deepEqual(links(content.innerHTML),['#/update','#/manage','#/manage-activities','#/settings']);
   assert.match(content.innerHTML,/hub-name/);assert.doesNotMatch(content.innerHTML,/data-full-access/,'the owner has full access already');
   X.show();assert.equal(setupTab().hidden,false);
   state.session={role:'control',csrf:'c',buttonAvailable:false};X.show();assert.equal(setupTab().hidden,true);
@@ -1501,7 +1503,7 @@ console.log('Setup links to its own screens and into the original pages');
   for(const route of ['#/update','#/roku']){context.location.hash=route;X.show();assert.match(el('content').innerHTML,/Only the hub owner/,route);}
   // An empty list tells a controller who can fill it, and the owner where to.
   const saved=state.devices;state.devices=[];state.config={activities:[]};
-  for(const [role,devices,activities] of [['control',/owner has not set any up/,/owner has not set any up/],['owner',/Add one under Setup › Devices\./,/Create one in the full settings pages/]]){
+  for(const [role,devices,activities] of [['control',/owner has not set any up/,/owner has not set any up/],['owner',/Add one under Setup › Devices\./,/Add one under Setup › Activities\./]]){
     state.session={role};
     const d={innerHTML:''},a={innerHTML:'',isConnected:true};X.renderDevices({content:d,params:[]});X.renderActivities({content:a,params:[]});
     assert.match(d.innerHTML,devices,role);assert.match(a.innerHTML,activities,role);
@@ -2329,6 +2331,129 @@ console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do
 }
 console.log('Typing is sent in order and in chunks; the Keyboard button appears only where a device can type');
 console.log('Switching screens clears the previous screen’s handlers');
+
+// ---- Activities as the owner sets them up, and pairing / first-run setup ----
+{
+  const calls=[],settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+  const content=el('content'),note=()=>[el('notice').textContent,el('notice').dataset.error],hash=()=>context.location.hash;
+  const realHistory=context.history;context.history={replaceState(s,t,url){context.location.hash=url;},pushState(s,t,url){context.location.hash=url;},back(){}};
+  const realQuery=content.querySelector;content.querySelector=()=>null;   // focus is checked in a browser
+  let answers={},hub;
+  const step=(deviceId,command,extra={})=>({kind:'command',deviceId,command,transport:'ir',delayMs:0,role:'command',...extra});
+  const DELAY={kind:'delay',deviceId:'',command:'',transport:'ir',delayMs:500,role:'command'};
+  const freshHub=()=>({revision:30,setupMode:'keep',layouts:{},activities:[{id:'tv',name:'Watch <TV>',steps:[step('1','On'),step('2','On')],exitSteps:[step('1','Off')],screen:{columns:4,cells:[]}},{id:'music',name:'Music',steps:[],exitSteps:[]}]});
+  const ir=[{id:'1',name:'TV <1>',commands:['On','Off','VolumeUp'].map(name=>({name}))},{id:'2',name:'Amp',commands:['On','VolumeUp'].map(name=>({name}))}];
+  context.api=async(path,body)=>{
+    calls.push(body?{path,body:J(body)}:{path});
+    const answer=answers[(body?'POST ':'')+path];
+    if(answer!==undefined){const value=typeof answer==='function'?await answer(body):answer;if(value instanceof Error)throw value;return value;}
+    if(path==='configuration'){if(!body)return J(hub);hub={...J(body.configuration),revision:hub.revision+1};return {ok:true};}
+    if(path==='devices')return {devices:J(ir)};if(path==='bluetooth/devices')return {devices:[{id:'b',name:'Stick',commands:[{name:'Up'}]}]};if(path==='network/devices')return {devices:[]};
+    return {ok:true};
+  };
+  const posts=()=>calls.filter(c=>c.body);
+  const open=async(route,role='owner')=>{state.session={role,id:'me',csrf:'c'};state.online=true;context.location.hash=route;show();await settle();};
+  const reset=async()=>{hub=freshHub();state.gate='';state.draft=null;state.config=J(hub);state.devices=J(ir).map(d=>({...d,transport:'ir'})).concat({id:'b',name:'Stick',transport:'bluetooth',commands:[{name:'Up'}]});answers={};calls.length=0;context.confirmed=[];context.confirmAnswer=true;};
+  const target=(selector,node={})=>({dataset:{},disabled:false,textContent:'',...node,closest(sel){return sel===selector?this:null;}});
+  const click=async(selector,dataset={})=>{const button=target(selector,{dataset});await content.onclick({target:button,preventDefault(){button.prevented=true;}});await settle();return button;};
+  const choose=(ref,key,value)=>content.onchange({target:target('select[data-step]',{value,dataset:{step:ref,key}})});
+  const type=(selector,node)=>content.oninput({target:target(selector,node)});
+  const submit=async submitter=>{await content.onsubmit({preventDefault(){},submitter});await settle();};
+  const saved=()=>posts().at(-1).body.configuration.activities;
+
+  // The list, and who may do what.
+  await reset();await open('#/manage-activities');
+  assert.equal(el('back').dataset.href,'#/setup');
+  for(const link of ['activity-new','activity-edit/tv','activity/tv','activity-order'])assert.ok(content.innerHTML.includes(`href="#/${link}"`),link);
+  assert.match(content.innerHTML,/Watch &lt;TV&gt;/);assert.match(content.innerHTML,/Imported native activities/);
+  answers['activities/native']={a:'<x>'};await click('[data-native]');assert.equal(el('native-activities').textContent,JSON.stringify({a:'<x>'},null,2));assert.equal(el('native-activities').hidden,false);
+  await open('#/manage-activities','control');assert.doesNotMatch(content.innerHTML,/activity-new|activity-edit|activity-order|data-native/);assert.match(content.innerHTML,/href="#\/activity\/tv"/);
+  for(const route of ['activity-new','activity-edit/tv','activity-order']){await reset();await open('#/'+route,'control');assert.match(content.innerHTML,/Only the hub owner can add or change activities\./,route);assert.equal(content.onsubmit,null);assert.deepEqual(calls,[]);}
+  await reset();hub.activities=state.config.activities=[];await open('#/manage-activities');assert.match(content.innerHTML,/No local activities\./);assert.doesNotMatch(content.innerHTML,/activity-order/);
+  await open('#/activity-edit/gone');assert.match(content.innerHTML,/no longer exists/);
+
+  // Adding: actions have the hub's shape, nothing is sent before Save, and Save is one write.
+  await reset();await open('#/activity-new');assert.doesNotMatch(content.innerHTML,/data-delete-activity|#\/edit\//);assert.match(content.innerHTML,/required maxlength="64"/);
+  type('#activity-name',{value:'Movie'});
+  await click('[data-add-step]',{addStep:'steps'});await click('[data-add-step]',{addStep:'steps'});await click('[data-add-step]',{addStep:'exitSteps'});
+  assert.match(content.innerHTML,/>Delay \(ms\)</);assert.match(content.innerHTML,/min="0" max="30000" step="100"/);
+  choose('steps:0','deviceId','b');choose('steps:0','command','Up');choose('steps:0','role','power-on');type('[data-key=delayMs]',{value:'700',dataset:{step:'steps:0'}});
+  assert.match(content.innerHTML,/>Delay after \(ms\)</);assert.match(content.innerHTML,/TV &lt;1&gt;/);
+  await click('[data-step-down]',{stepDown:'steps:0'});assert.deepEqual(calls,[]);
+  await submit();
+  assert.deepEqual(posts().map(c=>[c.path,c.body.revision]),[['configuration',30]]);
+  const made=saved().at(-1);assert.match(made.id,/^activity-[a-z0-9]+$/);delete made.id;
+  assert.deepEqual(made,{name:'Movie',steps:[DELAY,{kind:'command',deviceId:'b',command:'Up',transport:'bluetooth',delayMs:700,role:'power-on'}],exitSteps:[DELAY]});
+  assert.deepEqual(note(),['Activity saved.','false']);assert.equal(hash(),'#/manage-activities');
+  // A refusal, or a lost answer, is shown and not sent again; saving again does not add a second one.
+  await reset();await open('#/activity-new');type('#activity-name',{value:'Once'});
+  answers['POST configuration']=Error('Invalid configuration, layout or activity sequence.');await submit();assert.deepEqual(note(),['Invalid configuration, layout or activity sequence.','true']);assert.equal(posts().length,1);assert.equal(hash(),'#/activity-new');
+  answers['POST configuration']=body=>{hub={...J(body.configuration),revision:31};delete answers['POST configuration'];return Error('lost');};await submit();await submit();
+  assert.equal(saved().filter(a=>a.name==='Once').length,1);assert.deepEqual(context.confirmed,[]);
+  // The limit.
+  await reset();await open('#/activity-new');for(let i=0;i<33;i++)await click('[data-add-step]',{addStep:'steps'});
+  assert.deepEqual(note(),['Activity has reached the action limit.','true']);assert.equal((content.innerHTML.match(/data-step-remove=/g)||[]).length,32);
+
+  // Editing keeps a layout changed elsewhere, and asks before replacing actions changed elsewhere.
+  await reset();await open('#/activity-edit/tv');assert.equal(el('back').dataset.href,'#/manage-activities');assert.ok(content.innerHTML.includes('href="#/edit/tv"'));
+  await click('[data-step-remove]',{stepRemove:'exitSteps:0'});hub.activities[0].screen={columns:3,cells:[]};hub.revision=40;await submit();
+  assert.equal(posts()[0].body.revision,40);assert.deepEqual(saved()[0].screen,{columns:3,cells:[]});assert.deepEqual(saved()[0].exitSteps,[]);assert.deepEqual(context.confirmed,[]);
+  await reset();await open('#/activity-edit/tv');type('#activity-name',{value:'Mine'});hub.activities[0].name='Theirs';context.confirmAnswer=false;await submit();
+  assert.match(context.confirmed[0],/changed on another device/);assert.deepEqual(posts(),[]);context.confirmAnswer=true;await submit();assert.equal(saved()[0].name,'Mine');
+  await reset();await open('#/activity-edit/tv');hub.activities.shift();await submit();assert.deepEqual(note(),['This activity no longer exists on the hub.','true']);assert.deepEqual(posts(),[]);
+  // The device for the volume keys, and what is said when that device leaves.
+  await reset();await open('#/activity-edit/tv');assert.match(content.innerHTML,/Automatic \(first device with volume\)/);
+  content.onchange({target:target('#activity-volume',{value:'2'})});await submit();assert.equal(saved()[0].volumeDeviceId,'2');
+  await open('#/activity-edit/tv');await click('[data-step-remove]',{stepRemove:'steps:1'});assert.match(content.innerHTML,/The device chosen before is no longer in this activity/);await submit();assert.equal('volumeDeviceId' in saved()[0],false);
+  // A deleted device or command is named, not passed off as a delay.
+  await reset();state.config.activities[0].steps=[step('9','On'),step('1','<Old>')];await open('#/activity-edit/tv');assert.match(content.innerHTML,/value="9" selected>Deleted device/);assert.match(content.innerHTML,/&lt;Old&gt; \(deleted\)/);
+  // Leaving with changes asks, by every way out; without changes it does not.
+  await reset();await open('#/activity-edit/tv');assert.equal(X.getLeaveGuard()(),true);assert.equal(context.window.harmonyHandleBack(),false);assert.deepEqual(context.confirmed,[]);
+  type('#activity-name',{value:'X'});context.confirmAnswer=false;
+  assert.equal(X.getLeaveGuard()(),false);assert.equal(context.window.harmonyHandleBack(),true);assert.equal((await click('a[href]')).prevented,true);await click('[data-cancel-activity]');
+  assert.equal(context.confirmed.length,4);assert.equal(hash(),'#/activity-edit/tv');context.confirmAnswer=true;await click('[data-cancel-activity]');assert.equal(hash(),'#/manage-activities');assert.deepEqual(posts(),[]);
+  // Deleting asks first.
+  await reset();await open('#/activity-edit/tv');context.confirmAnswer=false;await click('[data-delete-activity]');assert.deepEqual(context.confirmed,['Delete this local activity?']);assert.deepEqual(calls,[]);
+  context.confirmAnswer=true;await click('[data-delete-activity]');assert.deepEqual(saved().map(a=>a.id),['music']);assert.equal(hash(),'#/manage-activities');
+  // The order is one write, and keeps an activity added elsewhere.
+  await reset();await open('#/activity-order');await click('[data-down]',{down:'0'});assert.deepEqual(calls,[]);hub.activities.unshift({id:'new',name:'New',steps:[],exitSteps:[]});await submit();
+  assert.equal(posts().length,1);assert.deepEqual(saved().map(a=>a.id),['music','tv','new']);assert.deepEqual(note(),['Order saved.','false']);
+  console.log('Setup > Activities adds, edits, orders and deletes with one write each, and asks before losing or replacing work');
+
+  // Pairing: the page stays where it is, the same requests go out, and polling does not wipe what is typed.
+  let session={role:'unpaired',claimed:true,buttonAvailable:true};
+  const start=async route=>{await reset();state.config=null;state.session=null;context.replaced=undefined;context.location.hash=route;answers.session=()=>J(session);await context.exports.boot();await settle();calls.length=0;};
+  await start('#/devices');
+  assert.equal(state.gate,'pairing');assert.match(content.innerHTML,/Pair this browser/);assert.match(content.innerHTML,/Request owner approval/);assert.doesNotMatch(content.innerHTML,/claim-code/);assert.equal(el('tabs').hidden,true);assert.equal(context.replaced,undefined);
+  content.innerHTML='typed';await X.pollSession();context.location.hash='#/setup';X.routeChanged();assert.equal(content.innerHTML,'typed','nothing is drawn again without a change');context.location.hash='#/devices';
+  el('controller-name').value=' Phone ';el('claim-code').value='x';calls.length=0;
+  answers['POST controllers/request']=Error('Another browser is waiting for the Pair button.');await submit({value:'button'});assert.deepEqual(note(),['Another browser is waiting for the Pair button.','true']);assert.equal(posts().length,1);assert.equal(store.get('harmony-controller-name'),'Phone');
+  answers['POST controllers/request']=()=>{session={role:'pending',buttonPending:true};return {role:'pending',csrf:'n'};};
+  await submit({value:'button'});assert.deepEqual(posts().at(-1),{path:'controllers/request',body:{name:'Phone',button:true,code:''}});
+  assert.equal(state.gate,'waiting');assert.match(content.innerHTML,/Briefly press and release Pair on the back of the hub/);
+  session={role:'pending',buttonPending:false};await X.pollSession();assert.match(content.innerHTML,/Waiting for approval/);
+  session={role:'owner'};await X.pollSession();assert.equal(state.gate,'');assert.equal(hash(),'#/devices');assert.equal(el('title').textContent,'Devices','the page that was asked for opens');
+  // Cancel, and loading that fails after approval is tried again by the next poll.
+  session={role:'pending'};await start('#/devices');answers['POST controllers/cancel']=()=>{session={role:'unpaired',claimed:true};return {ok:true};};await click('[data-cancel-pairing]');
+  assert.deepEqual(posts(),[{path:'controllers/cancel',body:{}}]);assert.equal(state.gate,'pairing');assert.doesNotMatch(content.innerHTML,/Pair with hub button/,'no button on this hub');assert.match(content.innerHTML,/<details open>/);
+  session={role:'control'};answers.configuration=Error('down');await X.pollSession();assert.equal(state.config,null);delete answers.configuration;await X.pollSession();assert.equal(state.gate,'');assert.equal(el('title').textContent,'Devices');
+  // An unclaimed hub takes the installer code. A browser revoked between two requests has to pair again.
+  session={role:'unpaired',claimed:false,buttonAvailable:true};await start('');assert.match(content.innerHTML,/Claim your hub/);el('claim-code').value='abc';await submit({value:'fallback'});
+  assert.deepEqual(posts()[0],{path:'controllers/claim',body:{name:'Phone',button:false,code:'abc'}});
+  session={role:'control',claimed:true};await reset();state.config=null;answers.session=()=>J(session);answers.configuration=Object.assign(Error('Pair'),{status:401});await context.exports.boot();assert.equal(state.gate,'pairing');assert.match(content.innerHTML,/Pair this browser/);
+  // First run: the owner chooses once.
+  session={role:'owner',csrf:'c'};
+  for(const [mode,after] of [['keep','#/activities'],['restore','#/backups']]){
+    await reset();state.config=null;hub.setupMode='unselected';context.location.hash='#/devices';answers.session=()=>J(session);await context.exports.boot();
+    assert.equal(state.gate,'first-setup');assert.match(content.innerHTML,/disabled>Start fresh: blank-hub verification pending/);assert.match(content.innerHTML,/Existing handheld configurations stay intact\./);
+    answers['POST setup']=Error('busy');calls.length=0;await click('[data-mode]',{mode});assert.deepEqual(note(),['busy','true']);assert.equal(posts().length,1);
+    answers['POST setup']=body=>{hub.setupMode=body.mode;hub.revision++;return {ok:true};};await click('[data-mode]',{mode});
+    assert.deepEqual(posts().at(-1),{path:'setup',body:{mode,revision:30}});assert.equal(state.gate,'');assert.equal(hash(),after);
+  }
+  assert.equal(context.replaced,undefined);assert.doesNotMatch(source,/location\.(replace|assign)\('\/|'\/#/,'nothing leads to the original pages');
+  context.history=realHistory;content.querySelector=realQuery;state.gate='';context.location.hash='#/setup';
+}
+console.log('Pairing, waiting and first-run setup happen in this page, with the original requests and wording');
 
 // Session polling stops while the page is hidden and asks once as soon as it is visible again, in both UIs.
 // Each page is loaded whole, startup included, with a clock the test moves by hand.

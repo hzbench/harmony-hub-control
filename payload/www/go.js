@@ -5,8 +5,9 @@
 const $ = id => document.getElementById(id);
 // state.online: null = connecting (first load / retrying), true, false.
 // Falsy for null and false, so `!state.online` guards behave like app.js's.
+// gate: the pairing or first-run screen (a key of GATES) shown instead of the address, or ''.
 // draft: the new device being set up; retry: what "Try another profile" needs; pick: a profile chosen for a saved device.
-const state = {session:null, config:null, devices:[], online:null, hold:null, draft:null, retry:null, pick:null};
+const state = {gate:'', session:null, config:null, devices:[], online:null, hold:null, draft:null, retry:null, pick:null};
 const owner = () => state.session?.role === 'owner';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const readLocal = (key, fallback='') => {try{return localStorage.getItem(key) || fallback;}catch{return fallback;}};
@@ -24,6 +25,8 @@ function parseRoute(hash) {
     return {name, params: name===parts[0] ? parts.slice(1).map(decodeURIComponent) : []};
   } catch {return {name:'activities', params:[]};}
 }
+// What is on screen: the address, unless a pairing or first-run screen (state.gate) stands in for every address.
+const currentRoute = () => state.gate ? {name:state.gate, params:[]} : parseRoute(location.hash);
 const routeHash = (name, ...params) => '#/'+[name,...params.map(encodeURIComponent)].join('/');
 
 function notice(message, error=false) {$('notice').textContent=message;$('notice').hidden=!message;$('notice').dataset.error=String(error);}
@@ -164,9 +167,21 @@ const screens = {
   wifi: {title:'Wi-Fi', parent:'settings', reserveNotice:true, render:renderWifi},
   recovery: {title:'Reboot and recovery', parent:'settings', reserveNotice:true, render:renderRecovery},
   activity: {title:'Activity', parent:'activities', reserveNotice:true, render:renderActivityRemote},
-  // The layout editor is a part of editing an activity (Setup › Activities, in the original UI), so Back goes there.
-  edit: {title:'Edit remote', parent:'setup', backTo:'/#activities', reserveNotice:true, render:renderEditor},
+  // Activities as the owner sets them up (the Activities tab is for using them).
+  'manage-activities': {title:'Activities', parent:'setup', reserveNotice:true, render:renderManageActivities},
+  'activity-new': {title:'Add activity', parent:'manage-activities', reserveNotice:true, render:renderActivityEdit},
+  'activity-edit': {title:'Edit activity', parent:'manage-activities', reserveNotice:true, render:renderActivityEdit},
+  'activity-order': {title:'Activity order', parent:'manage-activities', reserveNotice:true, render:renderActivityOrder},
+  // The layout editor is a part of editing an activity, so Back goes there.
+  edit: {title:'Edit remote', parent:'manage-activities', backTo:([id])=>routeHash('activity-edit',id), reserveNotice:true, render:renderEditor},
   device: {title:'Device', parent:'devices', reserveNotice:true, render:renderDeviceRemote},
+};
+// Shown instead of any address while this browser is not paired or the hub is not set up. The address is kept, so
+// that page opens afterwards.
+const GATES = {
+  pairing: {title:'Harmony Hub', reserveNotice:true, render:renderPairing},
+  waiting: {title:'Harmony Hub', reserveNotice:true, render:renderWaiting},
+  'first-setup': {title:'Harmony Hub', reserveNotice:true, render:renderFirstSetup},
 };
 // The client remembers the last activity it started in localStorage, and checks it against the hub's
 // own estimate (activities/state) so a change made elsewhere (Home Assistant, another phone) shows too.
@@ -251,17 +266,17 @@ function activityRow(activity) {
     ${action}
   </div>`;
 }
-// Setup is a short list of links: to screens here, and into the original pages, which keep activity steps.
+// Setup is a short list of links to screens here.
 // The fifth column says the hub only lets the owner use it, so a controller is never shown it (it would
 // only answer "Only the hub owner can..."). A new owner-only screen is hidden from controllers by
 // adding it here with `true`; the screens themselves keep their message for a direct address.
 const SETUP_LINKS = [
   ['#/update','Archive','Software update','Install a new version of the hub’s software',true],
   ['#/manage','Radio','Devices','Add infrared, Bluetooth or Roku devices; learn IR codes',true],
-  ['/#activities','SlidersHorizontal','Activities','Create activities; edit their steps and remote layouts',true],
+  ['#/manage-activities','SlidersHorizontal','Activities','Create activities; edit their steps and remote layouts',true],
   ['#/settings','Settings','Settings','Controllers, backups, Home Assistant, Wi-Fi and reboot',true],
 ];
-// What this person can use in Setup. Pending and unpaired browsers never get here: they are handed to the original UI.
+// What this person can use in Setup. Pending and unpaired browsers never get here: they see the pairing screens.
 const setupLinks = () => SETUP_LINKS.filter(link=>owner()||!link[4]);
 // A controller can ask to become the owner by pressing the hub's Pair button, unless the hub says it has none.
 const canGetFullAccess = () => !!state.session && !owner() && state.session.buttonAvailable!==false;
@@ -286,7 +301,7 @@ async function saveHubName(name) {
 }
 const linkRow = ([href,glyph,name,hint]) => `<div class="row"><a class="row-main" href="${href}"><span class="row-icon neutral">${icon(glyph)}</span><span class="row-text"><strong>${name}</strong><small>${hint}</small></span>${icon('ChevronRight')}</a></div>`;
 const fullAccessRow = () => canGetFullAccess() ? `<div class="row"><button class="row-main" type="button" data-full-access><span class="row-icon neutral">${icon('LogIn')}</span><span class="row-text"><strong>Get full access</strong><small>Ask to become an owner; you will be asked to press the hub’s Pair button</small></span>${icon('ChevronRight')}</button></div>` : '';
-// The hub starts a 90 s wait for its Pair button; boot() then hands this browser to the original UI, which shows it.
+// The hub starts a 90 s wait for its Pair button; boot() then shows the waiting screen.
 async function askFullAccess() {try {await api('controllers/upgrade',{});await boot();} catch(error) {notice(error.message,true);}}
 function renderSetup(ctx) {
   if(!setupHasContent())return placeholder(ctx,'There is nothing to set up here.');
@@ -348,9 +363,9 @@ function renderControllers(ctx) {
   const load = async () => {
     try {
       const controllers = await api('controllers');
-      if(parseRoute(location.hash).name==='controllers')$('controllers').innerHTML = controllers.map(controllerRow).join('');
+      if(currentRoute().name==='controllers')$('controllers').innerHTML = controllers.map(controllerRow).join('');
     } catch(error) {
-      if(parseRoute(location.hash).name!=='controllers')return;
+      if(currentRoute().name!=='controllers')return;
       $('controllers').innerHTML = '<div class="placeholder"><p>The paired controllers could not be read.</p></div>';
       notice(error.message,true);
     }
@@ -421,12 +436,12 @@ function renderMqtt(ctx) {
     });
   };
   return api('integrations/mqtt').then(mqtt=>{
-    if(parseRoute(location.hash).name!=='mqtt')return;
+    if(currentRoute().name!=='mqtt')return;
     showMqttStatus(mqttStatusText(mqtt));
     $('mqtt-enabled').checked = !!mqtt.enabled;$('mqtt-host').value = mqtt.broker?.host||'';
     $('mqtt-port').value = mqtt.broker?.port||1883;$('mqtt-user').value = mqtt.broker?.username||'';
   }).catch(error=>{
-    if(parseRoute(location.hash).name!=='mqtt')return;
+    if(currentRoute().name!=='mqtt')return;
     showMqttStatus('MQTT connection status unavailable');notice(error.message,true);
   });
 }
@@ -473,12 +488,12 @@ function renderWifi(ctx) {
     if(button)await runOnce(button,async()=>{await api('network/confirm',{});notice('New Wi-Fi connection confirmed.');});
   };
   return api('network/status').then(net=>{
-    if(parseRoute(location.hash).name!=='wifi')return;
+    if(currentRoute().name!=='wifi')return;
     const health = wifiHealthText(net), events = wifiLogHtml(net);
     $('wifi-status').textContent = wifiStatusText(net);
     $('wifi-health').textContent = health;$('wifi-health').hidden = !health;
     $('wifi-events').innerHTML = events;$('wifi-log').hidden = !events;
-  },()=>{if(parseRoute(location.hash).name==='wifi')$('wifi-status').textContent = 'The current network could not be read.';});
+  },()=>{if(currentRoute().name==='wifi')$('wifi-status').textContent = 'The current network could not be read.';});
 }
 function renderRecovery(ctx) {
   if(!owner())return refuseSettings(ctx);
@@ -634,7 +649,7 @@ function renderUpdate(ctx) {
     <p class="update-status" role="status" data-update-status></p>
     <button class="add-row" type="button" data-reload hidden>Reload to use the new version</button></div>`;
   const node = sel => ctx.content.querySelector(sel);
-  const onScreen = () => ctx.content.isConnected && parseRoute(location.hash).name==='update';
+  const onScreen = () => ctx.content.isConnected && currentRoute().name==='update';
   let chosen = null;
   const say = text => {if(onScreen())node('[data-update-status]').textContent = text;};
   const showVersion = status => {
@@ -683,7 +698,7 @@ function renderRoku(ctx) {
   if(!owner())return placeholder(ctx,'Only the hub owner can add or change a Roku.');
   const draw = () => {ctx.content.innerHTML = rokuHtml();};
   draw();
-  const onScreen = () => ctx.content.isConnected && parseRoute(location.hash).name==='roku';
+  const onScreen = () => ctx.content.isConnected && currentRoute().name==='roku';
   const say = (message, error=false) => {if(onScreen())notice(message,error);};
   // Pick which of the Roku's channels get a button of their own.
   const openChannels = device => {
@@ -954,8 +969,8 @@ function discardSetup() {
 function cancelSetup() {if(discardSetup())go('#/manage');}
 // The address changed: Back, a link or the back arrow. Leaving an unsaved setup asks first; declining puts its step back.
 function routeChanged() {
-  if(!state.config)return;
-  if(state.draft&&!inSetup(parseRoute(location.hash))&&!discardSetup()){history.pushState(null,'',setupHash);return;}
+  if(!state.config||state.gate)return;
+  if(state.draft&&!inSetup(currentRoute())&&!discardSetup()){history.pushState(null,'',setupHash);return;}
   show();
 }
 // Whether a step of the setup can be drawn. `ready` says if the draft has got this far.
@@ -1409,7 +1424,7 @@ function renderAddReview(ctx) {
       if(new TextEncoder().encode(JSON.stringify(payload)).length>CREATE_LIMIT_BYTES)throw Error('Selected commands exceed the hub request limit. Choose fewer commands.');
       const {result, stale} = await saveChange('devices',payload);
       // Someone who has left the setup by now is told, but not taken anywhere.
-      const open = state.draft===draft&&inSetup(parseRoute(location.hash));
+      const open = state.draft===draft&&inSetup(currentRoute());
       if(state.draft===draft)state.draft = null;
       if(stale)return open ? goSaved('#/manage','Device saved',true,{replace:true}) : notice(`Device saved, ${NOT_REFRESHED}`,true);
       if(!open)return notice('Device saved. No commands were sent.');
@@ -1420,7 +1435,7 @@ function renderAddReview(ctx) {
       else go(routeHash('device',result.deviceId),'Device saved. No commands were sent.',{replace:true});
     } catch(error) {
       delete draft.saving;
-      if(state.draft===draft){notice(error.message,true);if(parseRoute(location.hash).name==='add-review')lock(false);}
+      if(state.draft===draft){notice(error.message,true);if(currentRoute().name==='add-review')lock(false);}
     }
   };
 }
@@ -1535,16 +1550,16 @@ function renderBluetoothKey(ctx) {
     });
   };
 }
+const rowTool = (attribute, value, glyph, label, off=false) => `<button type="button" class="row-tool" data-${attribute}="${value}" aria-label="${label}" title="${label}"${off?' disabled':''}>${icon(glyph)}</button>`;
 // Which command each remote button of this device sends.
 function renderDeviceButtons(ctx) {
   const device = ownDevice(ctx);if(!device)return;
   const saved = config => config.layouts?.[device.id], base = JSON.stringify(saved(state.config));
   const rows = structuredClone(saved(state.config)||defaultLayout(device.commands));
   const options = selected => `<option value="">Choose command</option>${device.commands.map(c=>`<option value="${escape(c.name)}"${c.name===selected?' selected':''}>${escape(c.name)}</option>`).join('')}`;
-  const tool = (attribute, i, glyph, label, off=false) => `<button type="button" class="row-tool" data-${attribute}="${i}" aria-label="${label}" title="${label}"${off?' disabled':''}>${icon(glyph)}</button>`;
   const draw = () => {
     ctx.content.innerHTML = `<form id="layout-form" class="pick-form"><p class="edit-hint">These are the buttons of the original remote page. The remote here always shows every command.</p>
-      ${rows.map((r,i)=>`<div class="card-form assignment"><div class="row-tools"><select aria-label="Remote control" data-slot="${i}">${CONTROLS.map(([slot,label])=>`<option value="${slot}"${slot===r.slot?' selected':''}>${label}</option>`).join('')}</select>${tool('up',i,'ChevronUp','Move up',!i)}${tool('down',i,'ChevronDown','Move down',i===rows.length-1)}${tool('unassign',i,'Minus','Remove assignment')}</div>
+      ${rows.map((r,i)=>`<div class="card-form assignment"><div class="row-tools"><select aria-label="Remote control" data-slot="${i}">${CONTROLS.map(([slot,label])=>`<option value="${slot}"${slot===r.slot?' selected':''}>${label}</option>`).join('')}</select>${rowTool('up',i,'ChevronUp','Move up',!i)}${rowTool('down',i,'ChevronDown','Move down',i===rows.length-1)}${rowTool('unassign',i,'Minus','Remove assignment')}</div>
         <div class="fields"><input aria-label="Button label" data-label="${i}" value="${escape(r.label)}" maxlength="64" autocomplete="off"><select aria-label="Command" data-assign="${i}">${options(r.command)}</select></div></div>`).join('')}
       <button class="add-row" type="button" data-add-assignment>${icon('Plus')}Assign a button</button>
       <div class="pinned"><div class="form-actions"><button class="save-button" type="submit" id="layout-save">Save buttons</button><button class="card-button" type="button" data-cancel-layout>Cancel</button></div></div></form>`;
@@ -1579,14 +1594,186 @@ function renderDeviceButtons(ctx) {
     });
   };
 }
-// What an empty list says: the owner is pointed at the settings pages, a controller is told who can fill it.
+// ---- Activities as the owner sets them up: the list, the editor and the order ----
+const OWNER_ONLY_ACTIVITIES = 'Only the hub owner can add or change activities.';
+const MAX_ACTIONS = 32;
+const LEAVE_MESSAGE = 'Leave without saving? Your changes will be lost.';
+// Asks before the back arrow, or the phone's Back in the app, leaves a screen while `dirty()`.
+function guardLeaving(dirty) {
+  leaveGuard = () => !dirty() || confirm(LEAVE_MESSAGE);
+  window.harmonyHandleBack = () => dirty() && !confirm(LEAVE_MESSAGE);
+}
+function manageActivityRow(activity) {
+  const name = escape(activity.name), remote = routeHash('activity',activity.id);
+  const inside = `<span class="row-icon neutral">${icon('Play')}</span><span class="row-text"><strong>${name}</strong><small>${escape(activityDevices(activity).join(' · ')||'No devices')}</small></span>${icon('ChevronRight')}`;
+  if(!owner())return `<div class="row"><a class="row-main" href="${remote}" title="Open ${name} remote">${inside}</a></div>`;
+  return `<div class="row"><a class="row-main" href="${routeHash('activity-edit',activity.id)}" title="Edit ${name}">${inside}</a><a class="row-action" href="${remote}" aria-label="Open ${name} remote" title="Open ${name} remote">${icon('Radio')}</a></div>`;
+}
+function manageActivitiesHtml() {
+  const activities = state.config.activities||[];
+  return `${owner()?`<a class="add-row" href="#/activity-new">${icon('Plus')}Add activity</a>`:''}
+    <div class="list">${activities.map(manageActivityRow).join('')||'<div class="placeholder"><p>No local activities.</p></div>'}</div>
+    ${owner()&&activities.length>1?`<div class="list">${actionRow('#/activity-order','List','Change order')}</div>`:''}
+    ${owner()?'<div class="card-form"><details><summary>Imported native activities</summary><button class="card-button" type="button" data-native>Show original configuration</button><pre id="native-activities" class="result" hidden></pre></details></div>':''}`;
+}
+function renderManageActivities(ctx) {
+  const here = onThisScreen();let shown = '';
+  const draw = () => {const html = manageActivitiesHtml();if(html!==shown)ctx.content.innerHTML = shown = html;};
+  draw();
+  ctx.content.onclick = event => {
+    const native = event.target.closest('[data-native]');
+    if(native)return work(native,'Reading…',async here=>{
+      const original = await api('activities/native');if(!here())return;
+      $('native-activities').hidden = false;$('native-activities').textContent = JSON.stringify(original,null,2);
+    });
+  };
+  // The page may have been open for days: what is edited next starts from what the hub has now.
+  return refreshDevices().then(()=>{if(here())draw();}, error=>{if(here()&&!$('notice').textContent)notice(error.message,true);});
+}
+const ACTION_TYPES = [['command','Command'],['power-on','Discrete power on'],['power-off','Power off'],['input','Input']];
+const optionHtml = (value, label, selected) => `<option value="${escape(value)}"${selected?' selected':''}>${escape(label)}</option>`;
+// A device or command that was deleted stays in the step until something else is chosen, so it is listed as such.
+function stepDeviceOptions(selected) {
+  const gone = selected&&!state.devices.some(d=>d.id===selected);
+  return optionHtml('','Delay only',!selected)+(gone?optionHtml(selected,'Deleted device',true):'')+state.devices.map(d=>optionHtml(d.id,d.name,d.id===selected)).join('');
+}
+function stepCommandOptions(deviceId, selected) {
+  const commands = state.devices.find(d=>d.id===deviceId)?.commands||[], gone = selected&&!commands.some(c=>c.name===selected);
+  return optionHtml('','Choose command',!selected)+(gone?optionHtml(selected,`${selected} (deleted)`,true):'')+commands.map(c=>optionHtml(c.name,c.name,c.name===selected)).join('');
+}
+function activityStepHtml(step, group, index, count) {
+  const ref = `${group}:${index}`, id = `${group}-${index}`;
+  const select = (key, label, options) => `<div><label for="${id}-${key}">${label}</label><select id="${id}-${key}" data-step="${ref}" data-key="${key}">${options}</select></div>`;
+  const device = select('deviceId','Device',stepDeviceOptions(step.deviceId));
+  const delay = `<div><label for="${id}-delayMs">${step.deviceId?'Delay after (ms)':'Delay (ms)'}</label><input id="${id}-delayMs" type="number" inputmode="numeric" min="0" max="30000" step="100" data-step="${ref}" data-key="delayMs" value="${escape(step.delayMs||0)}"></div>`;
+  return `<div class="card-form assignment"><div class="row-tools"><span class="row-tools-label">Action ${index+1}</span>${rowTool('step-up',ref,'ChevronUp','Move action up',!index)}${rowTool('step-down',ref,'ChevronDown','Move action down',index===count-1)}${rowTool('step-remove',ref,'Minus','Remove action')}</div>
+    <div class="fields">${step.deviceId?device+select('command','Command',stepCommandOptions(step.deviceId,step.command))+select('role','Action type',ACTION_TYPES.map(([value,label])=>optionHtml(value,label,value===(step.role||'command'))).join(''))+delay:device+delay}</div></div>`;
+}
+// With two or more devices that have volume, the owner says which one the phone's volume keys (and the lock-screen
+// volume buttons) drive; "Automatic" keeps the first device in the start steps. Stored as `volumeDeviceId` on the activity.
+function volumeChoiceHtml(value) {
+  const ids = [...new Set((value.steps||[]).map(s=>s.deviceId).filter(Boolean))];
+  const hasVolume = d => d&&['volumeup','volumedown'].some(slot=>matchCommand(d.commands||[],CONTROLS.find(c=>c[0]===slot)[3]));
+  const options = ids.map(id=>state.devices.find(d=>d.id===id)).filter(hasVolume);
+  const stale = !!value.volumeDeviceId&&!options.some(d=>d.id===value.volumeDeviceId);
+  if(stale)delete value.volumeDeviceId;   // the device left the activity or lost its volume: back to Automatic
+  if(options.length<2&&!stale)return '';
+  return `<div class="card-form"><h2>Volume keys</h2><label for="activity-volume">Device for the phone’s volume keys and the lock-screen volume buttons</label><select id="activity-volume">${optionHtml('','Automatic (first device with volume)',!value.volumeDeviceId)}${options.map(d=>optionHtml(d.id,d.name,d.id===value.volumeDeviceId)).join('')}</select>${stale?'<small>The device chosen before is no longer in this activity or has no volume commands, so Automatic is used.</small>':''}</div>`;
+}
+const ACTION_GROUPS = [['steps','Start actions'],['exitSteps','Power-off actions']];
+// What this editor changes, as a string to compare. The remote layout is left out: it has its own editor.
+const activityShape = activity => JSON.stringify([activity.name,activity.steps||[],activity.exitSteps||[],activity.volumeDeviceId||'']);
+function renderActivityEdit(ctx) {
+  if(!owner())return placeholder(ctx,OWNER_ONLY_ACTIVITIES);
+  const adding = currentRoute().name==='activity-new', activity = adding ? null : (state.config.activities||[]).find(a=>a.id===ctx.params[0]);
+  if(!adding&&!activity)return placeholder(ctx,'This activity no longer exists.');
+  const value = structuredClone(activity||{id:'activity-'+Date.now().toString(36),name:'',steps:[],exitSteps:[]});
+  value.steps ||= [];value.exitSteps ||= [];
+  const base = activityShape(value);
+  // `focus` is the control to go on from, as drawing replaces the one that was used.
+  const draw = focus => {
+    ctx.content.innerHTML = `<form id="activity-form" class="pick-form">
+      <div class="card-form">${inputField('Name','activity-name',value.name,'required maxlength="64"')}</div>
+      ${activity?`<div class="list">${actionRow(routeHash('edit',value.id),'LayoutGrid','Edit remote layout')}</div>`:'<p class="edit-hint">Once the activity is saved, open it again to lay out its remote.</p>'}
+      ${volumeChoiceHtml(value)}
+      ${ACTION_GROUPS.map(([group,title])=>`<h2 class="section-label">${title}</h2>${value[group].map((step,i)=>activityStepHtml(step,group,i,value[group].length)).join('')}<button class="add-row" type="button" data-add-step="${group}">${icon('Plus')}Add action</button>`).join('')}
+      ${activity?'<div class="form-actions"><button class="card-button danger" type="button" data-delete-activity>Delete activity</button></div>':''}
+      <div class="pinned"><div class="form-actions"><button class="save-button" type="submit" id="activity-save">Save activity</button><button class="card-button" type="button" data-cancel-activity>Cancel</button></div></div></form>`;
+    if(focus)ctx.content.querySelector(focus)?.focus();
+  };
+  draw();
+  const start = activityShape(value), dirty = () => activityShape(value)!==start;
+  const at = ref => {const [group,index] = ref.split(':');return [value[group],+index,group];};
+  guardLeaving(dirty);
+  ctx.content.oninput = event => {
+    const name = event.target.closest('#activity-name'), delay = event.target.closest('[data-key=delayMs]');
+    if(name)value.name = name.value;
+    if(delay){const [steps,i] = at(delay.dataset.step);steps[i].delayMs = Number(delay.value);}
+  };
+  ctx.content.onchange = event => {
+    const volume = event.target.closest('#activity-volume'), choice = event.target.closest('select[data-step]');
+    if(volume){if(volume.value)value.volumeDeviceId = volume.value;else delete value.volumeDeviceId;}
+    if(!choice)return;
+    const {step:ref, key} = choice.dataset, [steps,i] = at(ref), step = steps[i];
+    step[key] = choice.value;
+    if(key==='deviceId') {
+      step.command = '';step.transport = state.devices.find(d=>d.id===choice.value)?.transport||'ir';step.kind = choice.value?'command':'delay';
+      draw(`[data-step="${ref}"][data-key=deviceId]`);
+    }
+  };
+  ctx.content.onclick = event => {
+    const up = event.target.closest('[data-step-up]'), down = event.target.closest('[data-step-down]'), gone = event.target.closest('[data-step-remove]');
+    const add = event.target.closest('[data-add-step]'), remove = event.target.closest('[data-delete-activity]');
+    if(event.target.closest('a[href]')){if(!leaveGuard())event.preventDefault();return;}
+    if(up||down) {
+      const [steps,i,group] = at(up?up.dataset.stepUp:down.dataset.stepDown), j = up?i-1:i+1;
+      [steps[i],steps[j]] = [steps[j],steps[i]];draw(`[data-step-${up?'up':'down'}="${group}:${j}"]`);
+    } else if(gone){const [steps,i,group] = at(gone.dataset.stepRemove);steps.splice(i,1);draw(`[data-add-step=${group}]`);}
+    else if(add) {
+      const steps = value[add.dataset.addStep];
+      if(steps.length>=MAX_ACTIONS)return notice('Activity has reached the action limit.',true);
+      steps.push({kind:'delay',deviceId:'',command:'',transport:'ir',delayMs:500,role:'command'});draw(`[data-step="${add.dataset.addStep}:${steps.length-1}"]`);
+    } else if(event.target.closest('[data-cancel-activity]')){if(!dirty()||confirm('Discard your unsaved changes?'))go('#/manage-activities');}
+    else if(remove&&!remove.disabled&&confirm('Delete this local activity?'))return work(remove,'Deleting…',async here=>{
+      await saveConfiguration(config=>{config.activities = (config.activities||[]).filter(a=>a.id!==value.id);});
+      if(here())go('#/manage-activities','',{replace:true});
+    });
+  };
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    return work($('activity-save'),'Saving…',async here=>{
+      const mine = structuredClone(value);
+      const done = await saveConfiguration(config=>{
+        config.activities ||= [];
+        const saved = config.activities.find(a=>a.id===mine.id);
+        if(!saved&&activity)throw Error('This activity no longer exists on the hub.');
+        if(!saved){config.activities.push(mine);return;}
+        // Already the same as this version when an earlier try was saved but its answer got lost.
+        if(![base,activityShape(mine)].includes(activityShape(saved))&&!confirm('This activity was changed on another device since you started editing. Replace it with your version?'))return false;
+        // Only what is edited here: a remote layout changed meanwhile stays.
+        Object.assign(saved,{name:mine.name,steps:mine.steps,exitSteps:mine.exitSteps});
+        if(mine.volumeDeviceId)saved.volumeDeviceId = mine.volumeDeviceId;else delete saved.volumeDeviceId;
+      });
+      if(done&&here())go('#/manage-activities','Activity saved.',{replace:true});
+    });
+  };
+}
+// The order of the activities, on the Activities tab and everywhere else they are listed. One write, on Save.
+function renderActivityOrder(ctx) {
+  if(!owner())return placeholder(ctx,OWNER_ONLY_ACTIVITIES);
+  const rows = (state.config.activities||[]).map(({id,name})=>({id,name})), order = () => rows.map(r=>r.id).join('\n'), start = order();
+  const draw = focus => {
+    ctx.content.innerHTML = `<form id="order-form" class="pick-form"><div class="command-list">${rows.map((r,i)=>`<div class="command-row"><span>${escape(r.name)}</span>${rowTool('up',i,'ChevronUp',`Move ${escape(r.name)} up`,!i)}${rowTool('down',i,'ChevronDown',`Move ${escape(r.name)} down`,i===rows.length-1)}</div>`).join('')}</div>
+      <div class="pinned"><div class="form-actions"><button class="save-button" type="submit" id="order-save">Save order</button><button class="card-button" type="button" data-cancel-order>Cancel</button></div></div></form>`;
+    if(focus)ctx.content.querySelector(focus)?.focus();
+  };
+  draw();
+  guardLeaving(()=>order()!==start);
+  ctx.content.onclick = event => {
+    const up = event.target.closest('[data-up]'), down = event.target.closest('[data-down]');
+    if(event.target.closest('[data-cancel-order]'))return go('#/manage-activities');
+    if(!up&&!down)return;
+    const i = +(up?up.dataset.up:down.dataset.down), j = up?i-1:i+1;
+    [rows[i],rows[j]] = [rows[j],rows[i]];draw(`[data-${up?'up':'down'}="${j}"]`);
+  };
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    return work($('order-save'),'Saving…',async here=>{
+      // An activity added elsewhere meanwhile goes last; one deleted there stays deleted.
+      const place = a => {const i = rows.findIndex(r=>r.id===a.id);return i<0?rows.length:i;};
+      await saveConfiguration(config=>{(config.activities||[]).sort((a,b)=>place(a)-place(b));});
+      if(here())go('#/manage-activities','Order saved.',{replace:true});
+    });
+  };
+}
+// What an empty list says: the owner is pointed at the Setup screens, a controller is told who can fill it.
 const emptyList = (what, advice) => `<div class="placeholder"><p>${owner()?`No ${what} yet. ${advice}`:`No ${what} yet. The owner has not set any up.`}</p></div>`;
 function renderActivities(ctx) {
   const activities = state.config.activities||[];
-  ctx.content.innerHTML = `${restoredHtml()}<div class="list">${activities.map(activityRow).join('')||emptyList('activities','Create one in the full settings pages.')}</div>`;
+  ctx.content.innerHTML = `${restoredHtml()}<div class="list">${activities.map(activityRow).join('')||emptyList('activities','Add one under Setup › Activities.')}</div>`;
   // Starting an activity takes seconds and the user may have navigated away
   // by the time it finishes: only touch the screen while it is still showing.
-  const onScreen = () => ctx.content.isConnected && parseRoute(location.hash).name==='activities';
+  const onScreen = () => ctx.content.isConnected && currentRoute().name==='activities';
   const redraw = () => {if(onScreen())renderActivities(ctx);};
   const say = (message, error=false) => {if(onScreen())notice(message,error);};
   async function run(activityId, {fixState=false}={}) {
@@ -1597,7 +1784,7 @@ function renderActivities(ctx) {
     current.timer = setTimeout(()=>{
       if(activityOperation!==current||kind==='forget')return;   // sends nothing, so there is no progress to show
       current.shown = true;redraw();
-      announceStatus(`${BUSY_WORDS[kind]} ${state.config.activities?.find(a=>a.id===busyActivityId())?.name||''}`.trim());
+      announceStatus(`${BUSY_WORDS[kind]} ${state.config?.activities?.find(a=>a.id===busyActivityId())?.name||''}`.trim());
     },BUSY_SHOW_MS);
     const target = () => busyActivityId() || activityId;
     let accepted = false;
@@ -2520,7 +2707,7 @@ function renderEditor(ctx) {
   const ui = {extraRows:0, dirty:false, saving:false, placing:false}, sheet = $('sheet');
   // The helpers below take an activity-shaped object; the draft stands in for its screen.
   const model = () => ({id, steps:activity()?.steps||first.steps||[], screen:draft});
-  const here = () => ctx.content.isConnected && parseRoute(location.hash).name==='edit' && parseRoute(location.hash).params[0]===id;
+  const here = () => ctx.content.isConnected && currentRoute().name==='edit' && currentRoute().params[0]===id;
   const draw = focus => {
     if(!here())return;
     ui.dirty = layoutShape(draft)!==base;
@@ -2530,7 +2717,6 @@ function renderEditor(ctx) {
   };
   // A new edit makes any earlier "Saved." message untrue.
   const changed = focus => {notice('');draw(focus);};
-  const LEAVE_MESSAGE = 'Leave without saving? Your changes will be lost.';
   leaveGuard = () => layoutShape(draft)===base || confirm(LEAVE_MESSAGE);
   // The Android app asks the page before it acts on the hardware Back key: true
   // means the page dealt with it (closed the add sheet, or the user chose to stay).
@@ -2547,11 +2733,11 @@ function renderEditor(ctx) {
     } catch(error) {notice(`Not saved: ${error.message}`,true);}
     finally {ui.saving=false;draw();}
   };
-  // Cancel drops the draft and returns to the activity's page in the original UI.
+  // Cancel drops the draft and returns to editing the activity.
   const cancel = () => {
     if(ui.saving)return;
     if(layoutShape(draft)!==base&&!confirm('Discard your unsaved changes?'))return;
-    notice('');location.assign('/#activities');
+    notice('');location.hash = routeHash('activity-edit',id);
   };
   const openSheet = (zone, slot, corner) => {
     const options = availableCommands(model());
@@ -2645,7 +2831,7 @@ function renderEditor(ctx) {
 function placeholder(ctx, text) {ctx.content.innerHTML=`<div class="placeholder"><p>${escape(text)}</p></div>`;}
 
 function show() {
-  const {name, params} = parseRoute(location.hash), screen = screens[name], ctx = {params, content:$('content'), actions:$('header-actions'), setTitle};
+  const {name, params} = currentRoute(), screen = state.gate ? GATES[name] : screens[name], ctx = {params, content:$('content'), actions:$('header-actions'), setTitle};
   screenVisit++;
   if(inSetup({name,params}))setupHash=location.hash;
   stopHold(false);
@@ -2665,7 +2851,7 @@ function show() {
   // The editor's header already holds Help, Cancel and Save and would truncate its title, so it goes without the icon.
   $('connection').hidden = name==='edit' || (remote ? false : (!!screen.parent || toolbarHasConnection()));
   try {window.HarmonyNative?.setToolbarVisible?.(!remote);window.HarmonyNative?.setConnection?.($('connection').dataset.state);} catch {/* no native bridge */}
-  $('tabs').hidden = !!screen.parent;
+  $('tabs').hidden = !!screen.parent||!!state.gate;
   $('tabs').querySelector('[data-tab=setup]').hidden = !setupHasContent();
   $('tabs').querySelectorAll('[data-tab]').forEach(a=>{if(a.dataset.tab===screen.tab)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
   const message=arriving;arriving=null;
@@ -2677,24 +2863,86 @@ function show() {
   $('content').focus({preventScroll:true});window.scrollTo(0,0);
 }
 
-// This UI only handles an established, set-up session; pairing, claiming
-// and first-run setup stay in the original UI at "/".
-const needsFullUi = (session, config) => ['unpaired','pending'].includes(session.role) || session.buttonPending || (session.role==='owner' && config?.setupMode==='unselected');
+// ---- Pairing and first-run setup ----
+const CONTROLLER_NAME_KEY = 'harmony-controller-name';
+// One request at a time, whichever of a screen's buttons is tapped.
+function oneAtATime() {
+  let busy = false;
+  return async (button, label, task) => {if(busy)return;busy = true;try {await work(button,label,task);} finally {busy = false;}};
+}
+function renderPairing(ctx) {
+  const {claimed, buttonAvailable} = state.session, once = oneAtATime();
+  ctx.content.innerHTML = `<form class="card-form" id="pair-form"><h2>${claimed?'Pair this browser':'Claim your hub'}</h2>
+    <label for="controller-name">Browser name</label><input id="controller-name" name="controller-name" value="${escape(readLocal(CONTROLLER_NAME_KEY))}" required maxlength="64" autocomplete="nickname">
+    ${buttonAvailable?'<div class="form-actions"><button class="save-button" type="submit" name="pair-method" value="button">Pair with hub button</button></div>':''}
+    <details${buttonAvailable?'':' open'}><summary>${claimed?'Ask the owner instead':'Use installer code instead'}</summary><div class="stack">${claimed?'':inputField('Single-use installer code','claim-code','','autocapitalize="none" spellcheck="false"')}
+      <div class="form-actions"><button class="card-button" type="submit" name="pair-method" value="fallback">${claimed?'Request owner approval':'Claim ownership'}</button></div></div></details></form>`;
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    const press = event.submitter, button = press?.value==='button', name = $('controller-name').value.trim(), code = claimed ? '' : $('claim-code').value;
+    writeLocal(CONTROLLER_NAME_KEY,name);
+    return once(press||{},'Asking the hub…',async()=>{
+      notice('');
+      state.session = await api('controllers/'+(button||claimed?'request':'claim'),{name,button,code});
+      await boot();
+    });
+  };
+}
+// Drawn again by pollSession() when the hub's answer changes; it asks every 1.5 s meanwhile.
+function renderWaiting(ctx) {
+  const pressing = state.session.buttonPending, once = oneAtATime();
+  ctx.content.innerHTML = `<div class="card-form"><h2>${pressing?'Press the hub’s Pair button':'Waiting for approval'}</h2>
+    <p>${pressing?'Briefly press and release Pair on the back of the hub to grant this browser full access. This request expires after 90 seconds.':'Ask the owner to approve this browser under Setup › Settings › Controllers, or cancel and try the Pair button again.'}</p>
+    <div class="form-actions"><button class="save-button" type="button" data-check>Check approval</button><button class="card-button" type="button" data-cancel-pairing>Cancel</button></div></div>`;
+  ctx.content.onclick = event => {
+    const check = event.target.closest('[data-check]'), cancel = event.target.closest('[data-cancel-pairing]');
+    if(check)return once(check,'Checking…',boot);
+    if(cancel)return once(cancel,'Cancelling…',async()=>{await api('controllers/cancel',{});await boot();});
+  };
+}
+function renderFirstSetup(ctx) {
+  const once = oneAtATime();
+  ctx.content.innerHTML = `<div class="card-form choices"><h2>Your local setup</h2>
+    <button class="save-button" type="button" data-mode="keep">Keep existing setup</button><button class="card-button" type="button" data-mode="restore">Restore backup</button><button class="card-button" type="button" disabled>Start fresh: blank-hub verification pending</button>
+    <p>Existing handheld configurations stay intact. Unsupported native activities remain available as their original configuration.</p></div>`;
+  ctx.content.onclick = event => {
+    const button = event.target.closest('[data-mode]'), mode = button?.dataset.mode;if(!mode)return;
+    return once(button,'Saving…',async here=>{
+      const {revision} = await api('configuration');
+      await api('setup',{mode,revision});
+      if(!here())return;
+      history.replaceState(null,'',routeHash(mode==='restore'?'backups':'activities'));
+      placeholder(ctx,'Loading…');
+      state.gate = '';state.config = null;   // chosen: if loading fails now, pollSession() loads again
+      await boot();
+    });
+  };
+}
+// The pairing or first-run screen this browser needs, or '' for an established, set-up session.
+const gateFor = (session, config) => session.role==='unpaired' ? 'pairing' : session.role==='pending'||session.buttonPending ? 'waiting'
+  : session.role==='owner'&&config?.setupMode==='unselected' ? 'first-setup' : '';
+function openGate(gate) {
+  if(gate!=='first-setup')state.config = null;
+  state.gate = gate;show();
+}
 let sessionTimer, booting=0;
 async function boot() {
   booting++;
   try {
     const session=await api('session');state.session=session;
-    if(needsFullUi(session))return location.replace('/');
+    schedulePoll();   // at the pace this answer asks for
+    if(gateFor(session))return openGate(gateFor(session));
     state.config=await api('configuration');
-    if(needsFullUi(session,state.config))return location.replace('/');
+    if(gateFor(session,state.config))return openGate(gateFor(session,state.config));
+    state.gate='';
     announceHub();
     await loadDevices();
     await syncHubActivity().catch(()=>{/* the list still shows the phone's own value */});
     if(!location.hash)history.replaceState(null,'',routeHash('activities'));
     show();
   } catch(error) {
-    if(error.status===401)return location.replace('/');
+    // Revoked between the two requests: this browser has to pair again.
+    if(error.status===401){state.session={...state.session,role:'unpaired'};return openGate('pairing');}
     // A dead connection is already shown by the status icon, and pollSession() keeps retrying.
     if(state.online!==false)notice(error.message,true);
     $('content').setAttribute('aria-busy','false');
@@ -2706,22 +2954,25 @@ let activityTimer;
 function scheduleActivityPoll() {clearTimeout(activityTimer);if(!document.hidden)activityTimer=setTimeout(pollActivity,ACTIVITY_POLL_MS);}
 async function pollActivity() {
   try {
-    if(state.online!==false&&state.session&&await syncHubActivity()&&parseRoute(location.hash).name==='activities')
+    if(state.online!==false&&state.session&&await syncHubActivity()&&currentRoute().name==='activities')
       renderActivities({params:[],content:$('content'),actions:$('header-actions'),setTitle(){}});
   } catch {/* api() has already flagged the connection state; pollSession() keeps retrying */}
   finally {scheduleActivityPoll();}
 }
-// Check on the hub often while it is unreachable, so the icon recovers soon after it comes back. A hidden page stops.
-function schedulePoll() {clearTimeout(sessionTimer);if(!document.hidden)sessionTimer=setTimeout(pollSession,state.online===false?3000:15000);}
+// Check on the hub often while it is unreachable, so the icon recovers soon after it comes back, and while waiting for
+// approval or the Pair button. A hidden page stops.
+const pollDelay = () => state.online===false ? 3000 : state.session?.role==='pending'||state.session?.buttonPending ? 1500 : 15000;
+function schedulePoll() {clearTimeout(sessionTimer);if(!document.hidden)sessionTimer=setTimeout(pollSession,pollDelay());}
 async function pollSession() {
   try {
     const session=await api('session');
     // A boot() still loading will set these itself.
-    if(!booting&&(!state.config||!state.session||session.role!==state.session.role||needsFullUi(session)))await boot();
-    else if(!booting&&owner()&&parseRoute(location.hash).name==='mqtt')showMqttStatus(mqttStatusText(await api('integrations/mqtt')));
+    // Nothing is drawn again without a change: someone may be typing a name on the pairing screen.
+    if(!booting&&(!(state.config||state.gate)||session.role!==state.session?.role||!!session.buttonPending!==!!state.session.buttonPending||gateFor(session,state.config)!==state.gate))await boot();
+    else if(!booting&&owner()&&currentRoute().name==='mqtt')showMqttStatus(mqttStatusText(await api('integrations/mqtt')));
   } catch {
     // api() has already flagged the connection state; keep retrying
-    if(parseRoute(location.hash).name==='mqtt')showMqttStatus('MQTT connection status unavailable');
+    if(currentRoute().name==='mqtt')showMqttStatus('MQTT connection status unavailable');
   }
   finally {schedulePoll();}
 }
