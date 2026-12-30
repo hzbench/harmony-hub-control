@@ -1440,6 +1440,8 @@ function renderAddReview(ctx) {
       let saved;
       try {saved = await saveChange('devices',payload,draft.revision);}
       catch(error) {
+        // An answer from the hub means nothing was saved. Without one it may have been, so the revision is kept.
+        if(error.status&&error.status!==409){delete draft.revision;throw error;}
         if(error.status!==409)throw error;
         delete draft.revision;await refreshDevices().catch(()=>{});
         throw Error('The hub’s setup changed. Check Devices for this one before saving again.');
