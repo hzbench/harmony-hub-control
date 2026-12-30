@@ -160,7 +160,8 @@ function announceRunning() {
 }
 // Remember which activity is running (or none, with '') and tell the app.
 let lastLocalChange = 0;
-function setRunningActivity(id) {lastLocalChange=Date.now();writeLocal(ACTIVITY_KEY,id);announceRunning();}
+let restoredActivity = false;   // the hub restarted and read what was running back from its memory: nothing has confirmed it since
+function setRunningActivity(id) {lastLocalChange=Date.now();restoredActivity=false;writeLocal(ACTIVITY_KEY,id);announceRunning();}
 // Take the hub's estimate of what is running. Empty or "-1" (stopped), an unknown id and a restarted
 // hub all mean nothing is running. The hub writes its estimate a moment after a start or stop is
 // reported done, so for a few seconds after this phone changes it the hub's answer is not trusted yet.
@@ -171,7 +172,9 @@ async function syncHubActivity() {
   const hub=await api('activities/state');
   if(activityOperation||Date.now()-lastLocalChange<ACTIVITY_SETTLE_MS)return false;   // a start or stop finished while asking
   const id=(state.config.activities||[]).some(a=>a.id===hub.activityId) ? hub.activityId : '';
-  if(id===readLocal(ACTIVITY_KEY))return false;
+  const restored=hub.restored===true, noticed=restored!==restoredActivity;
+  restoredActivity=restored;
+  if(id===readLocal(ACTIVITY_KEY))return noticed;
   writeLocal(ACTIVITY_KEY,id);announceRunning();
   return true;
 }
@@ -191,6 +194,17 @@ const NOT_UNDONE = 'Devices already switched stay as they are.';
 const busyActivityId = () => activityOperation ? (activityOperation.activityId==='-1' ? activeActivity()?.id : activityOperation.activityId) : null;
 function announceStatus(text) {const live=$('sr-status');if(live)live.textContent=text;}
 
+// After a hub restart the list starts with what the hub remembered, until the next start or stop. When the restart came
+// in the middle of a switch no activity is claimed to be running, so no row has a Stop: it is offered here instead.
+function restoredHtml() {
+  if(!restoredActivity)return '';
+  const running = activeActivity(), stopping = !running && activityOperation?.shown && activityOperation.kind==='stop';
+  const text = running ? `The hub restarted and restored “${escape(running.name)}” as running. Nothing was sent. If it is off, say so.`
+    : 'The hub restarted and restored the last activity, but not whether its devices are still on. Nothing was sent.';
+  const buttons = stopping ? `<button class="row-cancel" type="button" data-cancel title="${NOT_UNDONE}"${activityOperation.id?'':' disabled'}>${CANCEL_WORDS.stop}</button>`
+    : `${running?'':'<button type="button" data-stop>Power off</button>'}<button type="button" data-forget title="Forgets the activity. Nothing is sent.">It’s off</button>`;
+  return `<div class="placeholder restored"><p>${stopping?BUSY_WORDS.stop:text}</p><div class="restored-actions">${buttons}</div></div>`;
+}
 function activityRow(activity) {
   const running = activeActivity()?.id===activity.id, id = escape(activity.id), name = escape(activity.name);
   const drawn = !!activityOperation?.shown, mine = drawn && busyActivityId()===activity.id;
@@ -529,7 +543,7 @@ function renderRoku(ctx) {
 const emptyList = (what, verb) => `<div class="placeholder"><p>${owner()?`No ${what} yet. ${verb} in the full settings pages.`:`No ${what} yet. The owner has not set any up.`}</p></div>`;
 function renderActivities(ctx) {
   const activities = state.config.activities||[];
-  ctx.content.innerHTML = `<div class="list">${activities.map(activityRow).join('')||emptyList('activities','Create one')}</div>`;
+  ctx.content.innerHTML = `${restoredHtml()}<div class="list">${activities.map(activityRow).join('')||emptyList('activities','Create one')}</div>`;
   // Starting an activity takes seconds and the user may have navigated away
   // by the time it finishes: only touch the screen while it is still showing.
   const onScreen = () => ctx.content.isConnected && parseRoute(location.hash).name==='activities';
@@ -539,9 +553,9 @@ function renderActivities(ctx) {
     if(activityOperation)return;
     if(!await ensureOnline())return say(OFFLINE_NOTICE,true);
     if(activityOperation)return;   // a second tap while the hub was being asked
-    const kind = activityId==='-1' ? 'stop' : fixState ? 'fix' : 'start', current = activityOperation = {id:'', activityId, kind, shown:false};
+    const kind = activityId==='-1' ? 'stop' : activityId==='-2' ? 'forget' : fixState ? 'fix' : 'start', current = activityOperation = {id:'', activityId, kind, shown:false};
     current.timer = setTimeout(()=>{
-      if(activityOperation!==current)return;
+      if(activityOperation!==current||kind==='forget')return;   // sends nothing, so there is no progress to show
       current.shown = true;redraw();
       announceStatus(`${BUSY_WORDS[kind]} ${state.config.activities?.find(a=>a.id===busyActivityId())?.name||''}`.trim());
     },BUSY_SHOW_MS);
@@ -552,10 +566,11 @@ function renderActivities(ctx) {
       if(current.shown)redraw();say('');
       const result=await operation(op.id,180);
       if(result.state==='completed'){unknownActivity = '';return true;}
+      if(kind==='forget'){say('Cancelled.',true);return;}
       unknownActivity = target();
       say(`Cancelled. ${NOT_UNDONE} Device state is unknown.`,true);
     } catch(error) {
-      if(accepted)unknownActivity = target();
+      if(accepted&&kind!=='forget')unknownActivity = target();
       say(error.message,true);
     }
     finally {clearTimeout(current.timer);activityOperation=null;announceStatus('');redraw();}
@@ -574,6 +589,9 @@ function renderActivities(ctx) {
     } else if('stop' in button.dataset) {
       // "-1" is the hub's power-off request: it runs the running activity's exit steps.
       if(await run('-1')){setRunningActivity('');redraw();}
+    } else if('forget' in button.dataset) {
+      // "-2" makes the hub forget the activity it restored, without sending anything.
+      if(await run('-2')){setRunningActivity('');redraw();say('Marked as off. Nothing was sent.');}
     }
   };
 }

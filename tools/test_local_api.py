@@ -609,6 +609,23 @@ exec cat '{base}/wpa-status.txt'
             assert role(upgrade_cookie) == "control" and request("session", cookie=upgrade_cookie)[1]["buttonPending"]
             status, activity, _ = request("activities/state", cookie=upgrade_cookie)
             assert status == 200 and activity == {"activityId": "", "estimated": True}
+            # "It's off" (-2) needs what Stop (-1) needs, and becomes a request without a single command.
+            (ops / "core-ready").write_text("1")
+            for special, flag in (("-1", "stopAll"), ("-2", "forget")):
+                assert request("activities/run", {"activityId": special})[0] == 401
+                assert request("activities/run", {"activityId": special}, upgrade_cookie)[0] == 403, "CSRF"
+                status, op, _ = request("activities/run", {"activityId": special}, upgrade_cookie, upgrade["csrf"])
+                assert status == 202 and op["state"] == "queued" and op["kind"] == "activity", op
+                sent = op["request"]
+                assert sent["id"] == "power-off" and sent["steps"] == sent["exitSteps"] == [] and sent[flag] is True, sent
+                assert ("forget" in sent) == (special == "-2") and ("stopAll" in sent) == (special == "-1"), sent
+                assert request("activities/run", {"activityId": "-2"}, upgrade_cookie, upgrade["csrf"])[0] == 409, "one at a time"
+                (ops / (op["id"] + ".json")).unlink(); (ops / "activity-current").unlink()
+            (ops / "core-ready").unlink()
+            # A restored state reaches the page as the core wrote it.
+            (ops / "activity-state.json").write_text('{"activityId":"watch","estimated":true,"restored":true}')
+            assert request("activities/state", cookie=upgrade_cookie)[1] == {"activityId": "watch", "estimated": True, "restored": True}
+            (ops / "activity-state.json").unlink()
             assert request("controllers/cancel", {}, upgrade_cookie, upgrade["csrf"])[0] == 200
             press(); assert role(upgrade_cookie) == "control"
             assert request("controllers/upgrade", {}, upgrade_cookie, upgrade["csrf"])[0] == 200

@@ -71,7 +71,7 @@ python3 tools/test_assets.py
 python3 tools/test_upload.py
 ```
 
-`test_mqtt_protocol.lua` and the broker test require LuaSocket and lua-cjson.
+`test_mqtt_protocol.lua` and the broker test require LuaSocket and lua-cjson; `test_mqtt_runtime.lua` requires lua-cjson.
 The broker test starts and removes a Mosquitto 2 Docker container bound only to
 loopback. `test_home_assistant.py` runs inside the Home Assistant 2026.9.4 image
 with this repository on `PYTHONPATH`; it uses an in-process fake hub and sends no IR.
