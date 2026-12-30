@@ -26,6 +26,10 @@ The pages, scripts, styles and icons (`/`, `/app.js`, `/go`, `/go/go.js`, ...) a
 every open, but when its `If-None-Match` still matches, the hub answers 304 without the file.
 API replies are not cached this way.
 
+`/` is a small page that opens `/go/`. It maps the original interface's addresses: `/#devices` to
+`/go/#/manage`, `/#activities` to `/go/#/manage-activities`, `/#settings` to `/go/#/settings`, and
+anything else, `/#remote` included, to `/go/`.
+
 ## Pairing
 
 `GET /api/v1/session` reports pairing state, `buttonAvailable` and the current

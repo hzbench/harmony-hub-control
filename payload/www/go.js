@@ -4,7 +4,7 @@
 // remotes and the layout editor each register themselves in later steps).
 const $ = id => document.getElementById(id);
 // state.online: null = connecting (first load / retrying), true, false.
-// Falsy for null and false, so `!state.online` guards behave like app.js's.
+// Falsy for null and false, so `!state.online` covers both.
 // gate: the pairing or first-run screen (a key of GATES) shown instead of the address, or ''.
 // draft: the new device being set up; retry: what "Try another profile" needs; pick: a profile chosen for a saved device.
 const state = {gate:'', session:null, config:null, devices:[], online:null, hold:null, draft:null, retry:null, pick:null};
@@ -102,8 +102,7 @@ async function api(path, body) {
   }
   finally {clearTimeout(timeout);}
 }
-// Same polling contract as app.js's operation(): resolves with the finished
-// operation, throws if the hub reports it failed.
+// Resolves with the finished operation, throws if the hub reports it failed.
 async function operation(id, seconds=45) {
   const deadline=Date.now()+seconds*1000;
   while(Date.now()<deadline) {
@@ -320,7 +319,7 @@ function renderSetup(ctx) {
   };
 }
 // ---- Settings ----
-// The theme is this browser's own choice, kept under the same key as the original UI.
+// The theme is this browser's own choice.
 const THEME_KEY = 'harmony-theme', THEMES = [['system','System'],['light','Light'],['dark','Dark']];
 const currentTheme = () => readLocal(THEME_KEY,'system');
 function applyTheme() {const root = document.documentElement;if(root)root.dataset.theme = currentTheme();}
@@ -1117,7 +1116,6 @@ function renderImportProfile(ctx) {
     } catch(error) {if(here())notice(error.message,true);}
   };
 }
-// The search below, up to renderFindProfile, is the same code as in app.js (test_go_shell.mjs fails if they drift).
 const profileNorm=value=>String(value).toLowerCase().replace(/[^a-z0-9]/g,'');
 function profileTitle(path) {return path.split('/').pop().replace(/\.(ir|csv|json|lircd?|conf|girr)$/i,'').replace(/_/g,' ');}
 // The community index (Flipper-IRDB) is a git tree. Hand-curated profiles are Category/Brand/Model.ir (a few have
@@ -1426,11 +1424,11 @@ function renderAddReview(ctx) {
       // Someone who has left the setup by now is told, but not taken anywhere.
       const open = state.draft===draft&&inSetup(currentRoute());
       if(state.draft===draft)state.draft = null;
+      // If the test finds no response, "Try another profile" needs the details entered and the profiles already tried.
+      if(open)state.retry = draft.flow==='profile'?{deviceId:result.deviceId,tried:[...(state.retry?.tried||[]),draft.profilePath].filter(Boolean),
+        details:{nameInput:draft.nameInput||'',name:draft.name,manufacturer:draft.manufacturer,model:draft.model,type:draft.type,typeKnown:draft.typeKnown}}:null;
       if(stale)return open ? goSaved('#/manage','Device saved',true,{replace:true}) : notice(`Device saved, ${NOT_REFRESHED}`,true);
       if(!open)return notice('Device saved. No commands were sent.');
-      // If the test finds no response, "Try another profile" needs the details entered and the profiles already tried.
-      state.retry = draft.flow==='profile'?{deviceId:result.deviceId,tried:[...(state.retry?.tried||[]),draft.profilePath].filter(Boolean),
-        details:{nameInput:draft.nameInput||'',name:draft.name,manufacturer:draft.manufacturer,model:draft.model,type:draft.type,typeKnown:draft.typeKnown}}:null;
       if(test)go(routeHash('test-device',result.deviceId),'',{replace:true});
       else go(routeHash('device',result.deviceId),'Device saved. No commands were sent.',{replace:true});
     } catch(error) {
@@ -1558,7 +1556,7 @@ function renderDeviceButtons(ctx) {
   const rows = structuredClone(saved(state.config)||defaultLayout(device.commands));
   const options = selected => `<option value="">Choose command</option>${device.commands.map(c=>`<option value="${escape(c.name)}"${c.name===selected?' selected':''}>${escape(c.name)}</option>`).join('')}`;
   const draw = () => {
-    ctx.content.innerHTML = `<form id="layout-form" class="pick-form"><p class="edit-hint">These are the buttons of the original remote page. The remote here always shows every command.</p>
+    ctx.content.innerHTML = `<form id="layout-form" class="pick-form"><p class="edit-hint">These buttons come first on this device’s remote, with the labels given here. Commands without a button stay under All commands.</p>
       ${rows.map((r,i)=>`<div class="card-form assignment"><div class="row-tools"><select aria-label="Remote control" data-slot="${i}">${CONTROLS.map(([slot,label])=>`<option value="${slot}"${slot===r.slot?' selected':''}>${label}</option>`).join('')}</select>${rowTool('up',i,'ChevronUp','Move up',!i)}${rowTool('down',i,'ChevronDown','Move down',i===rows.length-1)}${rowTool('unassign',i,'Minus','Remove assignment')}</div>
         <div class="fields"><input aria-label="Button label" data-label="${i}" value="${escape(r.label)}" maxlength="64" autocomplete="off"><select aria-label="Command" data-assign="${i}">${options(r.command)}</select></div></div>`).join('')}
       <button class="add-row" type="button" data-add-assignment>${icon('Plus')}Assign a button</button>
@@ -1830,9 +1828,8 @@ function deviceRow(device) {
 function renderDevices(ctx) {
   ctx.content.innerHTML = `<div class="list">${state.devices.map(deviceRow).join('')||emptyList('devices','Add one under Setup › Devices.')}</div>`;
 }
-// [slot, label, icon, command-name aliases]. Slot, label and aliases must match
-// app.js's `controls` (test_go_shell.mjs fails if they drift); only the icon
-// column is this UI's own.
+// [slot, label, icon, command-name aliases]. Saved button layouts name these slots, and Home Assistant matches
+// names by the same aliases (custom_components/harmony_owner/matching.py), so test_go_shell.mjs pins them.
 const CONTROLS = [
   ['power','Power','Power',['power','powertoggle','onoff']],
   ['poweron','Power on','Power',['poweron','on']],
@@ -2005,25 +2002,62 @@ function remoteHtml(screen) {
   return {body, pinned: pinned.length ? pinnedRowHtml(pinned) : ''};
 }
 
-// A device remote shows every command the device has, exactly once: the usual
-// controls first (power, cross, back/input/mute), everything else in "All commands".
-function deviceRemoteHtml(device) {
-  const entry = name => ({cell:{deviceId:device.id,command:name},control:controlFor(name)});
-  const slot = key => {const cmd=matchCommand(device.commands||[],CONTROLS.find(c=>c[0]===key)[3]);return cmd&&entry(cmd.name);};
+// What a control sends on a device's own remote. The buttons saved under Assign buttons decide; a control left out
+// there has no command here. A device without saved buttons is matched by command name.
+function assignedCommand(device, slot) {
+  const control = CONTROLS.find(c=>c[0]===slot), layout = state.config?.layouts?.[device.id], commands = device.commands||[];
+  if(!layout)return {command:matchCommand(commands,control[3])?.name, label:control[1]};
+  const row = layout.find(b=>b.slot===slot);
+  return {command:commands.find(c=>c.name===row?.command)?.name, label:row?.label||control[1]};
+}
+// A label the owner typed, or '' for one that was filled in by itself.
+const ownLabel = ({slot, label, command}) => label&&label!==CONTROLS.find(c=>c[0]===slot)?.[1]&&label!==defaultLayout([{name:command}]).find(b=>b.slot===slot)?.label ? label : '';
+// A device remote shows every command the device has: the usual controls first (power, cross, back/input/mute),
+// everything else in "All commands", assigned buttons before the rest.
+function deviceRemoteParts(device) {
+  const commands = device.commands||[], layout = state.config?.layouts?.[device.id]||[];
+  const withLabel = (control, label) => [control[0],label,control[2],control[3]];
+  const slot = key => {
+    const {command, label} = assignedCommand(device,key);
+    return command&&{cell:{deviceId:device.id,command},control:withLabel(CONTROLS.find(c=>c[0]===key),label)};
+  };
   const shown = new Set(), use = e => {if(e)shown.add(e.cell.command);return e;};
   const on = slot('poweron')||slot('power'), off = slot('poweroff');
-  const power = [on&&[on,on.control[0]==='power'?'Power':'On'], off&&[off,'Off']].filter(Boolean);
-  let html = power.length ? `<div class="cells power" data-columns="${power.length}">${power.map(([e,text])=>cellButton(use(e),'',`${icon('Power')}<span class="cell-label">${text}</span>`)).join('')}</div>` : '';
+  const powerText = (e, text) => ownLabel({slot:e.control[0],label:e.control[1],command:e.cell.command})||text;
+  const power = [on&&[on,powerText(on,on.control[0]==='power'?'Power':'On')], off&&[off,powerText(off,'Off')]].filter(Boolean);
+  let main = power.length ? `<div class="cells power" data-columns="${power.length}">${power.map(([e,text])=>cellButton(use(e),'',`${icon('Power')}<span class="cell-label">${escape(text)}</span>`)).join('')}</div>` : '';
   const pick = Object.fromEntries(CROSS.map(key=>[key,slot(key)]));
-  if(['up','down','left','right'].every(key=>pick[key])) html += crossHtml(Object.fromEntries(Object.entries(pick).map(([key,e])=>[key,use(e)])));
+  if(['up','down','left','right'].every(key=>pick[key])) main += crossHtml(Object.fromEntries(Object.entries(pick).map(([key,e])=>[key,use(e)])));
   const row = ['back','input','mute'].map(slot).filter(Boolean);
-  if(row.length) html += `<div class="cells" data-columns="3">${row.map(e=>cellButton(use(e))).join('')}</div>`;
-  const rest = (device.commands||[]).filter(c=>!shown.has(c.name));
-  if(rest.length) html += `<div class="section-label">All commands</div><div class="cells all" data-columns="4">${rest.map(c=>{const e=entry(c.name);return cellButton(e,'',NAMED_IN_LIST.includes(e.control?.[0])?`<span class="cell-text">${escape(e.control[1])}</span>`:'');}).join('')}</div>`;
-  return html;
+  if(row.length) main += `<div class="cells" data-columns="3">${row.map(e=>cellButton(use(e))).join('')}</div>`;
+  // In the list an assigned command has its control's icon, or the owner's own label.
+  const listed = ({name}) => {
+    const assigned = layout.find(b=>b.command===name), control = assigned&&CONTROLS.find(c=>c[0]===assigned.slot);
+    const e = {cell:{deviceId:device.id,command:name},control:control?withLabel(control,assigned.label||control[1]):controlFor(name)};
+    const text = (control&&ownLabel(assigned))||(NAMED_IN_LIST.includes(e.control?.[0])?e.control[1]:'');
+    return {name, label:e.control?.[1]||name, html:cellButton(e,'',text?`<span class="cell-text">${escape(text)}</span>`:'')};
+  };
+  const place = c => {const i = layout.findIndex(b=>b.command===c.name);return i<0?layout.length:i;};
+  const all = [...commands].sort((a,b)=>place(a)-place(b)).map(listed);
+  return {main, all, rest:all.filter(c=>!shown.has(c.name))};
+}
+const SEARCH_FROM = 9;   // more than two rows of further commands get a search box
+const cellsOf = list => list.map(c=>c.html).join('');
+function deviceRemoteHtml(device) {
+  const {main, rest} = deviceRemoteParts(device);
+  if(!rest.length)return main;
+  const search = rest.length<SEARCH_FROM ? '' : '<input id="command-search" class="command-search" type="search" placeholder="Search commands" aria-label="Search commands" autocomplete="off" autocapitalize="none" spellcheck="false">';
+  return `${main}<div class="section-label">All commands</div>${search}<div id="command-list" class="cells all" data-columns="4">${cellsOf(rest)}</div>`;
+}
+// Fills the list with the commands whose name or label has `query` in it, the ones shown further up included.
+function searchCommands(device, query) {
+  const wanted = query.trim().toLowerCase(), list = $('command-list'), {all, rest} = deviceRemoteParts(device);
+  stopHold(false);   // the button being held is about to go
+  list.innerHTML = !wanted ? cellsOf(rest) : cellsOf(all.filter(c=>c.name.toLowerCase().includes(wanted)||c.label.toLowerCase().includes(wanted)))||'<p class="no-results">No matching commands.</p>';
+  bindCommands(list);
 }
 
-// --- command sending (same tap / press-and-hold behaviour as app.js) ---
+// --- command sending ---
 // A button whose device is not in the list (the hub no longer has it, or the list is being reloaded): say so and
 // look again, rather than failing on the missing device. Not boot(): that redraws the screen and clears the notice.
 function deviceMissing() {
@@ -2174,7 +2208,7 @@ async function sendVolume(press) {
 
 // Android wrapper hook (MainActivity.onKeyDown): the volume keys act on the
 // running activity. A volume cell on its screen wins (first one whose device
-// and command still exist, as in app.js); the new editor can't place volume,
+// and command still exist); the editor can't place volume,
 // so otherwise fall back to the first start-step device with a volume command.
 // A device the owner chose for the activity (Setup > Activities) owns the volume keys and Mute, ahead of everything
 // below. If it was deleted or has lost its volume commands, the choice is ignored and the order below applies.
@@ -2217,7 +2251,8 @@ function hardwareTarget(direction) {
   // On a device remote the keys drive that device, if it has a volume command;
   // otherwise (or elsewhere) they drive the running activity.
   const device=route.name==='device'&&state.devices.find(d=>d.id===route.params[0]);
-  return (device&&volumeTarget({steps:[{deviceId:device.id}]},slot))||(activeActivity()&&volumeTarget(activeActivity(),slot))||null;
+  const command=device&&assignedCommand(device,slot).command;
+  return (command&&{device,command})||(activeActivity()&&volumeTarget(activeActivity(),slot))||null;
 }
 // One tap per call, for app versions that do not report the key's release.
 window.harmonyHardwareVolume = function(direction) {
@@ -2263,6 +2298,10 @@ function renderDeviceRemote(ctx) {
   const typing=keyboardButton(device);
   ctx.content.innerHTML=`<div class="remote">${html||'<div class="placeholder"><p>This device has no commands yet.</p></div>'}</div>${typing?`<div class="pinned">${typing}</div>`:''}`;
   bindCommands(ctx.content);bindKeyboard(ctx);
+  ctx.content.oninput=event=>{
+    const search=event.target.closest('#command-search');
+    if(search)searchCommands(state.devices.find(d=>d.id===device.id)||device,search.value);
+  };
 }
 function renderActivityRemote(ctx) {
   const activity=(state.config.activities||[]).find(a=>a.id===ctx.params[0]);

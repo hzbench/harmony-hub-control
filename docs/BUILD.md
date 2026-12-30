@@ -11,6 +11,8 @@ python3 tools/build_payload.py --cc /path/to/mips-buildroot-linux-uclibc-gcc --o
 ```
 
 The UI source, including the standalone profile importers, is in `payload/www`.
+`index.html`, `app.js` and `app.css` there are only a redirect to `/go/` and an empty
+stylesheet, but every release must contain them: the updater on the hub checks for them.
 `tools/package_assets.mjs` packages the Lucide sprite. There are no runtime CDN
 dependencies, and neither tool extracts JavaScript from C source.
 
