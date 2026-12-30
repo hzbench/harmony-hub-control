@@ -1753,6 +1753,30 @@ console.log('The owner can add, test and remove a Roku; Rokus appear as devices'
   assert.equal(announce(''),'','stopped');assert.equal(announce('missing'),'','an unknown activity announces nothing');
   delete context.window.HarmonyNative;assert.doesNotThrow(()=>context.exports.setRunningActivity('a'),'no app, no problem');
 }
+// OK on the lock screen: last, so an app that keeps four buttons keeps the ones it had; absent without an OK command.
+{
+  const log=[];context.window.HarmonyNative={setRunningActivity:v=>log.push(v)};
+  const device=(id,transport,...names)=>({id,name:id,transport,commands:names.map(name=>({name}))});
+  state.devices=[device('tv','ir','Enter','Select','Play','Mute','VolumeDown','VolumeUp'),device('box','bluetooth','Select'),device('rk','roku','OK','Play'),device('amp','ir','VolumeUp','Mute')];
+  const activity=(id,steps,screen)=>({id,name:id,steps:steps.map(deviceId=>({deviceId})),screen});
+  state.config={activities:[activity('all',['tv']),activity('select',['amp','box']),activity('none',['amp']),
+    activity('screen',['tv'],{columns:4,cells:[{deviceId:'rk',command:'OK',slot:0}],pinned:[]}),
+    activity('pinned',['tv'],{columns:4,cells:[],pinned:[{deviceId:'box',command:'Select',slot:0}]}),
+    activity('two',['tv'],{columns:4,cells:[{deviceId:'box',command:'Select',slot:5},{deviceId:'rk',command:'OK',slot:1}],pinned:[]}),
+    activity('volume',['tv','amp'])]};
+  state.config.activities.at(-1).volumeDeviceId='amp';
+  const buttons=id=>{log.length=0;store.set('harmony-activity','');context.exports.setRunningActivity(id);return JSON.parse(log.at(-1)).buttons;};
+  const ok=id=>buttons(id).filter(b=>b.key==='ok').map(b=>`${b.deviceId}.${b.command}.${b.transport}`);
+  assert.deepEqual(buttons('all').map(b=>b.key),['play','mute','volumedown','volumeup','ok'],'OK comes after the four the released app keeps');
+  assert.deepEqual(buttons('all').at(-1),{key:'ok',label:'OK',deviceId:'tv',command:'Select',transport:'ir'},'Select before Enter, as on the device remote');
+  assert.deepEqual(ok('select'),['box.Select.bluetooth']);
+  assert.deepEqual(buttons('none').map(b=>b.key),['mute','volumeup'],'no OK command, no OK button');
+  assert.deepEqual(ok('screen'),['rk.OK.roku'],'the OK on the activity\u2019s remote wins over the devices');
+  assert.deepEqual(ok('pinned'),['box.Select.bluetooth']);
+  assert.deepEqual(ok('two'),['rk.OK.roku'],'the first OK as the remote draws it, not as the list is stored');
+  assert.deepEqual(ok('volume'),['tv.Select.ir'],'the chosen volume device has no say in OK');
+  delete context.window.HarmonyNative;
+}
 console.log('The running activity and its lock-screen buttons are announced to the app');
 // Software update: read a release file, upload it in chunks, wait through the restart, report what happened.
 {
