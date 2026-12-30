@@ -2082,7 +2082,7 @@ console.log('Software update: file checks, chunked upload, the wait through the 
   calls.length=0;el('wifi-ssid').value=' New net';el('wifi-password').value='password1';await submit();
   assert.deepEqual(calls,[{path:'network/wifi',body:{ssid:' New net',password:'password1'}}]);
   assert.deepEqual(note(),['Trying the new network. Reconnect and confirm it within 90 seconds, or the hub will restore the old network.','false']);
-  calls.length=0;await click('data-confirm-wifi');assert.deepEqual(calls,[{path:'network/confirm',body:{}}]);assert.deepEqual(note(),['New Wi-Fi connection confirmed.','false']);
+  calls.length=0;await click('data-confirm-wifi');assert.deepEqual(calls,[{path:'network/confirm',body:{}},{path:'network/status'}],'the card is read again after confirming');assert.deepEqual(note(),['New Wi-Fi connection confirmed.','false']);
   answers={'POST network/wifi':Error('Enter a Wi-Fi name and an 8-63 character WPA password.'),'POST network/confirm':Error('The new network is not connected yet.')};
   calls.length=0;await submit();assert.deepEqual(note(),['Enter a Wi-Fi name and an 8-63 character WPA password.','true']);
   await click('data-confirm-wifi');assert.deepEqual(note(),['The new network is not connected yet.','true']);assert.equal(calls.length,2,'a failed write is not sent again');

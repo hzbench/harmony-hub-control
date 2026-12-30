@@ -538,10 +538,12 @@ console.log('Profile search by brand, model and type, path-derived details, rank
   assert.equal(html({steps:[step('box')]}),'');
   assert.doesNotMatch(html({steps:[step('tv'),step('box'),step('lamp')]}),/value="box"/,'a device with no volume is not offered');
   assert.match(html({steps:[step('tv'),step('box'),step('lamp')]}),/value="lamp"/);
-  // A choice that no longer fits is dropped and the editor says so.
+  // A choice that no longer fits shows as Automatic and the editor says so; it is kept until saving, so undoing restores it.
   const stale={steps:[step('tv'),step('box')],volumeDeviceId:'bar'};
   context.value=stale;const out=vm.runInContext('volumeChoiceHtml(value)',context);
-  assert.match(out,/no longer in this activity/);assert.equal(vm.runInContext('value.volumeDeviceId',context),undefined);
+  assert.match(out,/no longer in this activity/);assert.match(out,/<option value="" selected>Automatic/);
+  assert.equal(vm.runInContext('value.volumeDeviceId',context),'bar');
+  assert.equal(vm.runInContext("volumeDevices(value).some(d=>d.id===value.volumeDeviceId)",context),false,'so saving drops it');
 }
 console.log('Search sources: spec checks, folder and format filtering, layouts, merging, duplicates, per-source failures and phone storage passed');
 
