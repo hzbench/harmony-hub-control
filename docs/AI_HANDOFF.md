@@ -96,8 +96,9 @@ After changing web UI or runtime behavior:
 2. Open `http://<hub-ip>:8080/` and pair the browser.
 3. Check the pages you changed, in the UI you changed: at `/` Remote, Devices,
    Activities and Settings; at `/go/` Activities, Devices, Setup, the activity
-   remote, the remote editor, Roku, Software update and Settings (Controllers,
-   Backups, Home Assistant, Wi-Fi, Reboot and recovery).
+   remote, the remote editor, Roku, Software update, Settings (Controllers,
+   Backups, Home Assistant, Wi-Fi, Reboot and recovery) and Setup > Devices (add,
+   edit, learn, test, Bluetooth, remote buttons).
 4. Confirm an unpaired browser cannot control the hub.
 5. Import a small IR profile and check the supported and unsupported counts.
 6. Send one known-good IR command.

@@ -50,6 +50,34 @@ def network_status():
                 {"event": "up", "time": now - 632, "uptime": 89392, "seconds": 68}]}
 
 
+bluetooth_devices = [{"id": "b1", "name": "Fire TV stick", "type": "fire", "bdaddr": "02:00:00:00:00:01",
+                      "commands": [{"name": name} for name in ["Up", "Down", "Select"]]}]
+
+
+def save_device(body):
+    """Create or update a device in memory, as POST devices does. Returns its ID (None for one that does not exist)."""
+    bluetooth = body["transport"] == "bluetooth"
+    listed = bluetooth_devices if bluetooth else devices
+    fields = {k: body[k] for k in (("name", "type", "bdaddr") if bluetooth else ("name", "manufacturer", "model", "type"))}
+    if body["action"] == "create":
+        listed.append(dict(id=f"b{len(listed) + 1}" if bluetooth else str(max([int(d["id"]) for d in listed] + [0]) + 1), commands=[], **fields))
+        return listed[-1]["id"]
+    for d in listed:
+        if d["id"] == body.get("deviceId"):
+            d.update(fields)
+            return d["id"]
+    return None
+
+
+def add_commands(body, names):
+    """Add commands to a saved device; like the hub, that clears its test result."""
+    for d in devices + bluetooth_devices:
+        if d["id"] == body.get("deviceId"):
+            d["commands"] += [{"name": n} for n in names if n not in [c["name"] for c in d["commands"]]]
+    if body.get("deviceId") in configuration["deviceSetup"]:
+        configuration["deviceSetup"][body["deviceId"]].update(status="untested", testedCommand="")
+
+
 installed = {"version": "0.1.0", "result": ""}
 
 
@@ -81,7 +109,7 @@ class Preview(BaseHTTPRequestHandler):
         responses = {"/api/v1/updates/status": {"ok": True, "version": installed["version"], "pending": False, "result": installed["result"]},
                      "/api/v1/session": {"role": session_role["role"], "id": "fixture", "csrf": "fixture", "buttonAvailable": True},
                      "/api/v1/configuration": configuration, "/api/v1/devices": {"devices": devices},
-                     "/api/v1/bluetooth/devices": {"devices": []}, "/api/v1/network/devices": {"devices": network_devices()},
+                     "/api/v1/bluetooth/devices": {"devices": bluetooth_devices}, "/api/v1/network/devices": {"devices": network_devices()},
                      "/api/v1/network/status": network_status(), "/api/v1/controllers": controllers, "/api/v1/integrations/mqtt": mqtt,
                      "/api/v1/backups/portable": {"schemaVersion": 1, "kind": "portable-setup", "configuration": configuration, "resources": {}},
                      "/api/v1/backups/full": {"schemaVersion": 1, "kind": "sensitive-hub-backup", "configuration": configuration, "resources": {}, "wifi": "fixture"},
@@ -135,6 +163,11 @@ class Preview(BaseHTTPRequestHandler):
             return self.reply(mqtt)
         if self.path in ("/api/v1/network/wifi", "/api/v1/network/confirm", "/api/v1/maintenance/reboot"):
             return self.reply({"ok": True})
+        if self.path == "/api/v1/commands/learn":  # a made-up signal; nothing listens for one
+            return self.reply({"ok": True, "raw": "F9470P2328S1164P246S246", "mode": "raw", "protocolId": 2, "keycode": "", "nec": "",
+                               "analysis": "Raw timing captured (fixture)."})
+        if self.path == "/api/v1/bluetooth/pair":
+            return self.reply({"ok": True, "responseRaw": "--- adapter ---\nhci0: UP RUNNING (fixture, %s)" % body.get("action")})
         if self.path == "/api/v1/controllers/upgrade":
             return self.reply({"ok": True})
         if self.path == "/api/v1/operations" and body.get("action") == "cancel":
@@ -160,9 +193,19 @@ class Preview(BaseHTTPRequestHandler):
             configuration["revision"] += 1
             return self.reply({"ok": True, "deviceId": device_id})
         if self.path == "/api/v1/devices" and body.get("action") == "delete":  # as the hub does: the device and its layout/setup record go
-            devices[:] = [d for d in devices if d["id"] != body.get("deviceId")]
+            listed = bluetooth_devices if body.get("transport") == "bluetooth" else devices
+            listed[:] = [d for d in listed if d["id"] != body.get("deviceId")]
             configuration["layouts"].pop(body.get("deviceId"), None)
             configuration["deviceSetup"].pop(body.get("deviceId"), None)
+            configuration["revision"] += 1
+            return self.reply({"ok": True})
+        if self.path == "/api/v1/devices" and body.get("action") in ("create", "update"):
+            if not save_device(body):
+                return self.reply({"error": "Device not found."}, 400)
+            configuration["revision"] += 1
+            return self.reply({"ok": True})
+        if self.path in ("/api/v1/commands/save", "/api/v1/commands/import"):
+            add_commands(body, [row.split("|")[0] for row in body["payload"].splitlines()] if "payload" in body else [body["name"]])
             configuration["revision"] += 1
             return self.reply({"ok": True})
         if self.path == "/api/v1/backups/restore":
