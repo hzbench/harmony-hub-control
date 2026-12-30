@@ -137,6 +137,12 @@ const screens = {
   // Rokus are devices: they are added from Add device in the original UI and Back goes to that device list.
   roku: {title:'Roku', parent:'devices', backTo:'/#devices', reserveNotice:true, render:renderRoku},
   update: {title:'Software update', parent:'setup', reserveNotice:true, render:renderUpdate},
+  settings: {title:'Settings', parent:'setup', reserveNotice:true, render:renderSettings},
+  controllers: {title:'Controllers', parent:'settings', reserveNotice:true, render:renderControllers},
+  backups: {title:'Backups', parent:'settings', reserveNotice:true, render:renderBackups},
+  mqtt: {title:'Home Assistant', parent:'settings', reserveNotice:true, render:renderMqtt},
+  wifi: {title:'Wi-Fi', parent:'settings', reserveNotice:true, render:renderWifi},
+  recovery: {title:'Reboot and recovery', parent:'settings', reserveNotice:true, render:renderRecovery},
   activity: {title:'Activity', parent:'activities', reserveNotice:true, render:renderActivityRemote},
   // The layout editor is a part of editing an activity (Setup › Activities, in the original UI), so Back goes there.
   edit: {title:'Edit remote', parent:'setup', backTo:'/#activities', reserveNotice:true, render:renderEditor},
@@ -225,8 +231,8 @@ function activityRow(activity) {
     ${action}
   </div>`;
 }
-// Setup is a short list of links into the original pages, which keep device
-// setup, IR learning, Bluetooth pairing, activity steps, backups and the rest.
+// Setup is a short list of links: to screens here, and into the original pages, which keep device
+// setup, IR learning, Bluetooth pairing and activity steps.
 // The fifth column says the hub only lets the owner use it, so a controller is never shown it (it would
 // only answer "Only the hub owner can..."). A new owner-only screen is hidden from controllers by
 // adding it here with `true`; the screens themselves keep their message for a direct address.
@@ -234,7 +240,7 @@ const SETUP_LINKS = [
   ['#/update','Archive','Software update','Install a new version of the hub’s software',true],
   ['/#devices','Radio','Devices','Add infrared, Bluetooth or Roku devices; learn IR codes',true],
   ['/#activities','SlidersHorizontal','Activities','Create activities; edit their steps and remote layouts',true],
-  ['/#settings','Settings','Settings','Controllers, backups, Wi-Fi, MQTT and updates',true],
+  ['#/settings','Settings','Settings','Controllers, backups, Home Assistant, Wi-Fi and reboot',true],
 ];
 // What this person can use in Setup. Pending and unpaired browsers never get here: they are handed to the original UI.
 const setupLinks = () => SETUP_LINKS.filter(link=>owner()||!link[4]);
@@ -259,22 +265,212 @@ async function saveHubName(name) {
   state.config = await api('configuration');
   announceHub();
 }
+const linkRow = ([href,glyph,name,hint]) => `<div class="row"><a class="row-main" href="${href}"><span class="row-icon neutral">${icon(glyph)}</span><span class="row-text"><strong>${name}</strong><small>${hint}</small></span>${icon('ChevronRight')}</a></div>`;
+const fullAccessRow = () => canGetFullAccess() ? `<div class="row"><button class="row-main" type="button" data-full-access><span class="row-icon neutral">${icon('LogIn')}</span><span class="row-text"><strong>Get full access</strong><small>Ask to become an owner; you will be asked to press the hub’s Pair button</small></span>${icon('ChevronRight')}</button></div>` : '';
+// The hub starts a 90 s wait for its Pair button; boot() then hands this browser to the original UI, which shows it.
+async function askFullAccess() {try {await api('controllers/upgrade',{});await boot();} catch(error) {notice(error.message,true);}}
 function renderSetup(ctx) {
   if(!setupHasContent())return placeholder(ctx,'There is nothing to set up here.');
-  const fullAccess = canGetFullAccess() ? `<div class="row"><button class="row-main" type="button" data-full-access><span class="row-icon neutral">${icon('LogIn')}</span><span class="row-text"><strong>Get full access</strong><small>Ask to become an owner; you will be asked to press the hub’s Pair button</small></span>${icon('ChevronRight')}</button></div>` : '';
   const hubAddress = hasHubAddress() ? `<div class="row"><button class="row-main" type="button" data-hub-address><span class="row-icon neutral">${icon('Wifi')}</span><span class="row-text"><strong>Hub address</strong><small>Change which hub this app connects to</small></span>${icon('ChevronRight')}</button></div>` : '';
   ctx.content.onclick = async event => {
     if(event.target.closest('[data-hub-address]')){try {window.HarmonyNative.changeHubAddress();} catch {/* no native bridge */}}
-    // The hub starts a 90 s wait for its Pair button; boot() then hands this browser to the original UI, which shows it.
-    else if(event.target.closest('[data-full-access]')){try {await api('controllers/upgrade',{});await boot();} catch(error) {notice(error.message,true);}}
+    else if(event.target.closest('[data-full-access]'))await askFullAccess();
   };
-  ctx.content.innerHTML = (owner()?hubNameForm():'')+setupLinks().map(([href,glyph,name,hint])=>`<div class="row"><a class="row-main" href="${href}"><span class="row-icon neutral">${icon(glyph)}</span><span class="row-text"><strong>${name}</strong><small>${hint}</small></span>${icon('ChevronRight')}</a></div>`).join('')+fullAccess+hubAddress;
+  ctx.content.innerHTML = (owner()?hubNameForm():'')+setupLinks().map(linkRow).join('')+fullAccessRow()+hubAddress;
   if(!owner())return;
   ctx.content.onsubmit = async event => {
     event.preventDefault();
     const name = ctx.content.querySelector('#hub-name').value.trim();
     try {await saveHubName(name);notice(name?'Hub name saved.':'Hub name cleared.');}
     catch(error) {notice(error.message,true);}
+  };
+}
+// ---- Settings ----
+// The theme is this browser's own choice, kept under the same key as the original UI.
+const THEME_KEY = 'harmony-theme', THEMES = [['system','System'],['light','Light'],['dark','Dark']];
+const currentTheme = () => readLocal(THEME_KEY,'system');
+function applyTheme() {const root = document.documentElement;if(root)root.dataset.theme = currentTheme();}
+const SETTINGS_LINKS = [
+  ['#/controllers','LogIn','Controllers','Approve or revoke phones, browsers and Home Assistant'],
+  ['#/backups','Archive','Backups','Export or restore this setup'],
+  ['#/mqtt','House','Home Assistant','MQTT connection'],
+  ['#/wifi','Wifi','Wi-Fi','Status, history and changing the network'],
+  ['#/recovery','Power','Reboot and recovery','Restart the hub; recovery and security notes'],
+];
+const OWNER_ONLY_SETTINGS = 'Only the owner can change settings, pair controllers or export backups.';
+// What a controller sees on every settings screen, `before` it whatever is not owner-only.
+function refuseSettings(ctx, before='') {
+  ctx.content.innerHTML = `${before}<div class="placeholder"><p>${OWNER_ONLY_SETTINGS}</p></div>${fullAccessRow()}`;
+  ctx.content.onclick = async event => {if(event.target.closest('[data-full-access]'))await askFullAccess();};
+}
+// Runs an action once: its button is off until the hub has answered, so a second tap sends nothing. Failures are shown.
+async function runOnce(button, task) {
+  if(button?.disabled)return;
+  if(button)button.disabled = true;
+  try {await task();} catch(error) {notice(error.message,true);}
+  finally {if(button)button.disabled = false;}
+}
+const settingField = (label, id, attributes='') => `<label for="${id}">${label}</label><input id="${id}" name="${id}" autocomplete="off" autocapitalize="none" spellcheck="false" ${attributes}>`;
+function renderSettings(ctx) {
+  const theme = `<div class="card-form"><h2>Appearance</h2><label for="theme">Theme</label><select id="theme" name="theme">${THEMES.map(([value,label])=>`<option value="${value}"${value===currentTheme()?' selected':''}>${label}</option>`).join('')}</select><small>For this browser only.</small></div>`;
+  ctx.content.onchange = event => {if(event.target.closest('#theme')){writeLocal(THEME_KEY,event.target.value);applyTheme();}};
+  if(!owner())return refuseSettings(ctx,theme);
+  ctx.content.innerHTML = `<div class="list">${SETTINGS_LINKS.map(linkRow).join('')}</div>${theme}`;
+}
+function controllerRow(controller) {
+  const name = escape(controller.name), action = controller.role==='pending' ? 'approve' : 'revoke', label = action==='approve' ? 'Approve' : 'Revoke';
+  // The hub refuses to revoke the browser that asks, so it gets no button.
+  const button = controller.id===state.session?.id ? '' : `<button class="row-button" type="button" data-controller="${escape(controller.id)}" data-does="${action}" aria-label="${label} ${name}">${label}</button>`;
+  return `<div class="row"><div class="row-main"><span class="row-text"><strong>${name}</strong><small>${escape(controller.role)}</small></span></div>${button}</div>`;
+}
+function renderControllers(ctx) {
+  if(!owner())return refuseSettings(ctx);
+  ctx.content.innerHTML = '<div class="list" id="controllers"><div class="placeholder"><p>Loading paired controllers…</p></div></div>';
+  const load = async () => {
+    try {
+      const controllers = await api('controllers');
+      if(parseRoute(location.hash).name==='controllers')$('controllers').innerHTML = controllers.map(controllerRow).join('');
+    } catch(error) {
+      if(parseRoute(location.hash).name!=='controllers')return;
+      $('controllers').innerHTML = '<div class="placeholder"><p>The paired controllers could not be read.</p></div>';
+      notice(error.message,true);
+    }
+  };
+  ctx.content.onclick = async event => {
+    const button = event.target.closest('[data-controller]');if(!button)return;
+    await runOnce(button,async()=>{await api('controllers',{id:button.dataset.controller, action:button.dataset.does});notice('');await load();});
+  };
+  return load();
+}
+const RESTORE_LIMIT_BYTES = 500000;
+async function exportBackup(full) {
+  if(full&&!confirm('This backup contains Wi-Fi and MQTT credentials and travels over local HTTP. Continue?'))return;
+  const backup = await api('backups/'+(full?'full':'portable'));
+  const url = URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'})), link = document.createElement('a');
+  link.href = url;link.download = `harmony-${full?'sensitive-backup':'setup'}.json`;link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function restoreBackup(file) {
+  if(file.size>RESTORE_LIMIT_BYTES)throw Error('Backup exceeds the browser restore limit. Use the desktop installer.');
+  const backup = JSON.parse(await file.text());
+  if(!confirm('Replace the local setup with this backup? Existing native activities are restored only from the supplied backup.'))return;
+  // This page can have been open for days, so the revision is read now: the hub refuses an old one.
+  const {revision} = await api('configuration');
+  await api('backups/restore',{backup, revision});
+  state.config = await api('configuration');
+  announceHub();
+  await loadDevices();
+  notice('Setup restored.');
+}
+function renderBackups(ctx) {
+  if(!owner())return refuseSettings(ctx);
+  ctx.content.innerHTML = `<div class="card-form"><h2>Export</h2>
+      <button class="card-button" type="button" data-export="portable">Export setup</button><small>Devices, activities and remote layouts.</small>
+      <button class="card-button" type="button" data-export="full">Sensitive hub backup</button><small>Also holds the Wi-Fi and MQTT passwords. Keep it private.</small></div>
+    <div class="card-form"><h2>Restore</h2><label for="restore-file">Restore setup</label><input id="restore-file" type="file" accept=".json,application/json">
+      <small>Replaces the devices, activities and layouts on the hub. You are asked first. Wi-Fi and MQTT passwords are not restored here; that needs the desktop installer.</small></div>`;
+  ctx.content.onclick = async event => {
+    const button = event.target.closest('[data-export]');
+    if(button)await runOnce(button,()=>exportBackup(button.dataset.export==='full'));
+  };
+  ctx.content.onchange = async event => {
+    const input = event.target.closest('#restore-file'), file = input?.files?.[0];if(!file)return;
+    await runOnce(input,()=>restoreBackup(file));
+    input.value = '';   // so the same file can be chosen again
+  };
+}
+const MQTT_LABELS = {connected:'MQTT connected', connecting:'Connecting to MQTT...', waiting_for_hub:'Waiting for the hub service...', disconnected:'MQTT disconnected', disabled:'MQTT disabled'};
+function mqttStatusText(mqtt) {
+  if(!mqtt.enabled)return 'MQTT disabled';
+  return (MQTT_LABELS[mqtt.status?.state]||'MQTT is starting...')+(mqtt.status?.error?`: ${mqtt.status.error}`:'');
+}
+// Also called by pollSession(), so the line follows the connection while the screen is open.
+function showMqttStatus(text) {const line = $('mqtt-status');if(line)line.textContent = text;}
+function renderMqtt(ctx) {
+  if(!owner())return refuseSettings(ctx);
+  ctx.content.innerHTML = `<form class="card-form"><h2>MQTT</h2><p class="card-status" id="mqtt-status" role="status">Checking MQTT connection...</p>
+    <label class="check-row"><input id="mqtt-enabled" name="mqtt-enabled" type="checkbox">Enable MQTT</label>
+    ${settingField('Broker','mqtt-host')}${settingField('Port','mqtt-port','type="number" inputmode="numeric" value="1883" min="1" max="65535"')}
+    ${settingField('Username','mqtt-user')}${settingField('Password','mqtt-password','type="password"')}
+    <small>The hub never shows the saved password. Leave it blank to keep it.</small>
+    <button class="save-button" type="submit" id="mqtt-save">Save integration</button></form>`;
+  ctx.content.onsubmit = async event => {
+    event.preventDefault();
+    await runOnce($('mqtt-save'),async()=>{
+      const mqtt = await api('integrations/mqtt',{enabled:$('mqtt-enabled').checked, host:$('mqtt-host').value, port:Number($('mqtt-port').value), username:$('mqtt-user').value, password:$('mqtt-password').value});
+      showMqttStatus(mqttStatusText(mqtt));notice('MQTT settings saved.');
+    });
+  };
+  return api('integrations/mqtt').then(mqtt=>{
+    if(parseRoute(location.hash).name!=='mqtt')return;
+    showMqttStatus(mqttStatusText(mqtt));
+    $('mqtt-enabled').checked = !!mqtt.enabled;$('mqtt-host').value = mqtt.broker?.host||'';
+    $('mqtt-port').value = mqtt.broker?.port||1883;$('mqtt-user').value = mqtt.broker?.username||'';
+  }).catch(error=>{
+    if(parseRoute(location.hash).name!=='mqtt')return;
+    showMqttStatus('MQTT connection status unavailable');notice(error.message,true);
+  });
+}
+// The network the hub is on now: name, address, and its state while it is not yet connected.
+function wifiStatusText(net) {
+  if(!net?.available||!net.ssid)return 'The hub did not report its network.';
+  return `Connected to ${net.ssid}${net.ip?` (${net.ip})`:''}${net.state&&net.state!=='COMPLETED'?`, ${net.state.toLowerCase()}`:''}.`;
+}
+// Signal and reconnect count. Empty when the hub reports neither.
+function wifiHealthText(net) {
+  const parts = [];
+  if(net?.state==='COMPLETED'&&Number.isFinite(net.signalDbm))parts.push(`Signal ${net.signalDbm} dBm (${net.signalDbm>=-60?'strong':net.signalDbm>=-70?'fair':net.signalDbm>=-80?'weak':'very weak'}).`);
+  if(Number.isFinite(net?.reconnects))parts.push(`${net.reconnects===1?'1 reconnect':`${net.reconnects} reconnects`}${net.reconnectsSince?` since ${new Date(net.reconnectsSince*1000).toLocaleDateString()}`:''}.`);
+  return parts.join(' ');
+}
+// The usual IEEE 802.11 reason codes in plain words; others show as their number only.
+const WIFI_REASONS = {1:'unspecified',2:'authentication expired',3:'left the network',4:'no activity seen',5:'access point is full',6:'not authenticated',7:'not associated',8:'left the network',14:'message integrity failure',15:'key handshake timed out',16:'group key update timed out',23:'802.1X login failed'};
+function wifiEventText(event) {
+  if(event.event==='start')return 'Hub started';
+  if(event.event==='up')return Number.isFinite(event.seconds)?`Reconnected after ${event.seconds} s`:'Connected';
+  const why = event.silent ? 'the Wi-Fi service on the hub stopped answering' : event.reason ? `reason ${event.reason}${WIFI_REASONS[event.reason]?`, ${WIFI_REASONS[event.reason]}`:''}${event.local?' (ended by the hub)':''}` : 'no reason reported';
+  return `Disconnected: ${why}${Number.isFinite(event.signalDbm)?`. Signal before: ${event.signalDbm} dBm`:''}`;
+}
+// Newest first.
+const wifiLogHtml = net => [...(net?.events||[])].reverse().map(event=>`<li><strong>${escape(wifiEventText(event))}</strong><small>${event.time?escape(new Date(event.time*1000).toLocaleString()):'Time not known'}</small></li>`).join('');
+function renderWifi(ctx) {
+  if(!owner())return refuseSettings(ctx);
+  ctx.content.innerHTML = `<div class="card-form"><h2>Current network</h2><p class="card-status" id="wifi-status" role="status">Checking the current network...</p>
+      <p class="card-status" id="wifi-health" hidden></p>
+      <details id="wifi-log" hidden><summary>Wi-Fi history</summary><ul class="event-list" id="wifi-events"></ul></details></div>
+    <form class="card-form"><h2>Change Wi-Fi</h2>${settingField('Wi-Fi name','wifi-ssid')}${settingField('Wi-Fi password','wifi-password','type="password"')}
+      <button class="save-button" type="submit" id="wifi-save">Change Wi-Fi</button>
+      <small>The hub tries the new network for 90 seconds. Reconnect to it, come back here and confirm in that time, or it restores the old network.</small>
+      <button class="card-button" type="button" data-confirm-wifi>Confirm new connection</button></form>`;
+  ctx.content.onsubmit = async event => {
+    event.preventDefault();
+    await runOnce($('wifi-save'),async()=>{
+      await api('network/wifi',{ssid:$('wifi-ssid').value, password:$('wifi-password').value});
+      notice('Trying the new network. Reconnect and confirm it within 90 seconds, or the hub will restore the old network.');
+    });
+  };
+  ctx.content.onclick = async event => {
+    const button = event.target.closest('[data-confirm-wifi]');
+    if(button)await runOnce(button,async()=>{await api('network/confirm',{});notice('New Wi-Fi connection confirmed.');});
+  };
+  return api('network/status').then(net=>{
+    if(parseRoute(location.hash).name!=='wifi')return;
+    const health = wifiHealthText(net), events = wifiLogHtml(net);
+    $('wifi-status').textContent = wifiStatusText(net);
+    $('wifi-health').textContent = health;$('wifi-health').hidden = !health;
+    $('wifi-events').innerHTML = events;$('wifi-log').hidden = !events;
+  },()=>{if(parseRoute(location.hash).name==='wifi')$('wifi-status').textContent = 'The current network could not be read.';});
+}
+function renderRecovery(ctx) {
+  if(!owner())return refuseSettings(ctx);
+  ctx.content.innerHTML = `<div class="card-form"><h2>Reboot</h2><button class="card-button" type="button" data-reboot>Reboot hub</button></div>
+    <div class="card-form"><h2>Recovery</h2><p>USB recovery remains available through the desktop tool. A stock factory reset can remove this installation.</p>
+      <p>Fresh setup is experimental until the separate blank-hub recovery test passes.</p></div>
+    <div class="card-form"><h2>Security</h2><p class="warning">This connection uses local HTTP. Pairing does not encrypt traffic. Do not expose this hub to the internet.</p></div>`;
+  ctx.content.onclick = async event => {
+    const button = event.target.closest('[data-reboot]');
+    if(!button||button.disabled||!confirm('Reboot the hub?'))return;
+    await runOnce(button,async()=>{await api('maintenance/reboot',{});connection(false);notice('Hub is rebooting.');});
   };
 }
 // ---- Roku (network devices) ----
@@ -1676,7 +1872,11 @@ async function pollSession() {
     const session=await api('session');
     // A boot() still loading will set these itself.
     if(!booting&&(!state.config||!state.session||session.role!==state.session.role||needsFullUi(session)))await boot();
-  } catch {/* api() has already flagged the connection state; keep retrying */}
+    else if(!booting&&owner()&&parseRoute(location.hash).name==='mqtt')showMqttStatus(mqttStatusText(await api('integrations/mqtt')));
+  } catch {
+    // api() has already flagged the connection state; keep retrying
+    if(parseRoute(location.hash).name==='mqtt')showMqttStatus('MQTT connection status unavailable');
+  }
   finally {schedulePoll();}
 }
 
@@ -1693,5 +1893,6 @@ if(typeof document!=='undefined'&&$('content')) {
   // The phone's network returning is also a moment to look again.
   window.addEventListener('online',()=>{if(state.online!==true&&!document.hidden){clearTimeout(sessionTimer);pollSession();}});
   loadSprite();
+  applyTheme();
   boot();
 }

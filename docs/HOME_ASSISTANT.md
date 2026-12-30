@@ -17,7 +17,7 @@ hub API, including `/api/v1/activities/state`. Update the hub before the integra
    approval from an existing owner. Follow the approval prompt, then submit.
 
 The integration stores its own controller credentials. The old admin password is
-no longer used. Revoke Home Assistant from **Settings > Controllers** on the hub.
+no longer used. Revoke Home Assistant from **Setup > Settings > Controllers** on the hub.
 Use **Reconfigure** in Home Assistant if the hub address changes.
 Home Assistant must be able to reach the hub's HTTP port. If they are on separate
 networks, permit that connection without opening the hub to the whole network.
@@ -63,8 +63,8 @@ with `remote.send_command`. No existing hub profiles are changed by installation
 
 ## MQTT
 
-Enter the broker's IPv4 address and credentials under **Settings > MQTT** on the
-hub. Use the same broker as Home Assistant's MQTT integration. Saved commands do
+Enter the broker's IPv4 address and credentials under **Setup > Settings > Home Assistant**
+on the hub. Use the same broker as Home Assistant's MQTT integration. Saved commands do
 not require Logitech or an internet connection.
 The connection status appears above the broker settings; saving the form alone
 does not mean the broker accepted the connection.

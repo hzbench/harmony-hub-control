@@ -18,7 +18,7 @@ const el=id=>elements[id]||=({id,dataset:{},classList:{add(){},remove(){}},hidde
 const context=vm.createContext({document:{getElementById:el,title:'',body:{dataset:{}},addEventListener(type,fn,capture){(context.listeners||(context.listeners=[])).push({type,fn,capture});},createElement:tag=>({tagName:tag.toUpperCase()}),hidden:false},window:{addEventListener(type,fn){(this.listeners||(this.listeners=[])).push({type,fn});},scrollTo(){}},location:{hash:'',replace(url){context.replaced=url;},assign(url){context.assigned=url;}},history:{replaceState(){},pushState(){context.pushed=(context.pushed||0)+1;},back(){context.backed=(context.backed||0)+1;}},
   confirm:message=>{(context.confirmed||(context.confirmed=[])).push(message);return context.confirmAnswer!==false;},navigator:{vibrate(){context.vibrated=(context.vibrated||0)+1;}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},setTimeout:()=>0,clearTimeout(){},fetch:async()=>{throw new TypeError('offline');},AbortController,URL,structuredClone,atob});
 const inert=source.replace(/\n  boot\(\);\n\}\s*$/,'\n}');assert.notEqual(inert,source,'boot() auto-run not found');
-vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses};',context);
+vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses,wifiStatusText,wifiHealthText,wifiEventText,wifiLogHtml,mqttStatusText,applyTheme,pollSession};',context);
 const {parseRoute,routeHash,connection,state,needsFullUi,api,show}=context.exports;
 
 assert.deepEqual(JSON.parse(JSON.stringify(parseRoute(''))),{name:'activities',params:[]});
@@ -1445,14 +1445,14 @@ console.log('Editing changes only a local draft in fixed slots; Save is one writ
   state.config={activities:[]};state.session={role:'owner'};context.location.hash='#/devices';show();
   assert.equal(content.onpointerdown,null);assert.equal(content.onkeydown,null);assert.equal(content.oncontextmenu,null);assert.equal(el('header-actions').onclick,null);assert.equal(X.getLeaveGuard(),null);
 }
-// Setup links into the original pages, which still own device setup, activity steps and settings.
+// Setup links to its own screens, and into the original pages, which still own device setup and activity steps.
 {
   const content={innerHTML:''};
   X.screens.setup.render({content,actions:{},params:[],setTitle(){}});
-  assert.deepEqual([...content.innerHTML.matchAll(/<a class="row-main" href="([^"]+)"/g)].map(m=>m[1]),['#/update','/#devices','/#activities','/#settings']);
+  assert.deepEqual([...content.innerHTML.matchAll(/<a class="row-main" href="([^"]+)"/g)].map(m=>m[1]),['#/update','/#devices','/#activities','#/settings']);
   assert.match(content.innerHTML,/IR codes/);
 }
-console.log('Setup links into the original pages');
+console.log('Setup links to its own screens and into the original pages');
 // A controller (anyone paired who is not the owner) is shown only what they can use in Setup.
 {
   const render=()=>{const content={innerHTML:''};X.screens.setup.render({content,actions:{},params:[],setTitle(){}});return content;};
@@ -1491,7 +1491,7 @@ console.log('Setup links into the original pages');
 
   // The owner sees everything, and a role that changes while the page is open grows the owner rows without a reload.
   state.session={role:'owner',csrf:'c'};content=render();
-  assert.deepEqual(links(content.innerHTML),['#/update','/#devices','/#activities','/#settings']);
+  assert.deepEqual(links(content.innerHTML),['#/update','/#devices','/#activities','#/settings']);
   assert.match(content.innerHTML,/hub-name/);assert.doesNotMatch(content.innerHTML,/data-full-access/,'the owner has full access already');
   X.show();assert.equal(setupTab().hidden,false);
   state.session={role:'control',csrf:'c',buttonAvailable:false};X.show();assert.equal(setupTab().hidden,true);
@@ -1872,6 +1872,161 @@ console.log('The running activity and its lock-screen buttons are announced to t
   context.operation=async()=>({state:'completed',result:{ok:true,reply:'Den Roku'}});
 }
 console.log('Software update: file checks, chunked upload, the wait through the restart, and each ending are reported');
+// ---- Settings: controllers, backups, Home Assistant, Wi-Fi, reboot ----
+{
+  const calls=[],settle=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
+  const content=el('content'),note=()=>[el('notice').textContent,el('notice').dataset.error];
+  let answers={};   // path, or 'POST path' -> a value, an Error, or a function of the body
+  context.api=async(path,body)=>{
+    calls.push(body?{path,body:J(body)}:{path});
+    const answer=answers[(body?'POST ':'')+path]??answers[path]??{};
+    const value=typeof answer==='function'?answer(body):answer;
+    if(value instanceof Error)throw value;return await value;
+  };
+  const posts=()=>calls.filter(c=>c.body);
+  const open=async(name,role='owner')=>{state.session={role,id:'me',csrf:'c'};state.online=true;context.location.hash='#/'+name;show();await settle();};
+  const button=(attribute,dataset={})=>{const b={dataset,disabled:false};return {b,target:{closest:sel=>sel===`[${attribute}]`?b:null}};};
+  const click=(attribute,dataset)=>content.onclick(button(attribute,dataset));
+  const submit=()=>content.onsubmit({preventDefault(){}});
+  state.config={revision:7,activities:[],hubName:'Den'};
+  const SCREENS=['settings','controllers','backups','mqtt','wifi','recovery'];
+
+  // Navigation: Setup > Settings > each screen, and back the same way.
+  await open('settings');
+  assert.deepEqual([...content.innerHTML.matchAll(/<a class="row-main" href="([^"]+)"/g)].map(m=>m[1]),['#/controllers','#/backups','#/mqtt','#/wifi','#/recovery']);
+  assert.equal(el('back').dataset.href,'#/setup');
+  for(const name of SCREENS.slice(1)){await open(name);assert.equal(el('back').dataset.href,'#/settings',name);assert.equal(context.document.body.dataset.reserveNotice,'true',name);}
+  for(const [,glyph] of source.slice(source.indexOf('const SETTINGS_LINKS'),source.indexOf('const OWNER_ONLY_SETTINGS')).matchAll(/\['#\/\w+','(\w+)'/g))
+    assert.ok(fs.readFileSync(new URL('../payload/www/icons.svg',import.meta.url),'utf8').includes(`id="icon-${glyph}"`),glyph);
+
+  // A controller is refused on every screen, nothing owner-only is asked for, and full access is offered as before.
+  for(const name of SCREENS){
+    calls.length=0;await open(name,'control');
+    assert.match(content.innerHTML,/Only the owner can change settings, pair controllers or export backups\./,name);
+    assert.match(content.innerHTML,/data-full-access/,name);assert.deepEqual(calls,[],name);
+    assert.doesNotMatch(content.innerHTML,/<form|data-export|data-reboot|restore-file/,name);
+    assert.equal(/id="theme"/.test(content.innerHTML),name==='settings','the theme is for everyone');
+  }
+  answers={'POST controllers/upgrade':Error('Another browser is waiting for the Pair button.')};
+  await click('data-full-access');assert.deepEqual(posts(),[{path:'controllers/upgrade',body:{}}]);assert.deepEqual(note(),['Another browser is waiting for the Pair button.','true']);
+
+  // The theme shares the original UI's key and is applied at once.
+  context.document.documentElement={dataset:{}};store.delete('harmony-theme');X.applyTheme();assert.equal(context.document.documentElement.dataset.theme,'system');
+  await open('settings');content.onchange({target:{value:'dark',closest:sel=>sel==='#theme'?{}:null}});
+  assert.equal(store.get('harmony-theme'),'dark');assert.equal(context.document.documentElement.dataset.theme,'dark');
+  await open('settings');assert.match(content.innerHTML,/value="dark" selected/);
+  store.delete('harmony-theme');delete context.document.documentElement;
+  for(const theme of ['light','dark'])assert.ok(css.includes(`:root[data-theme=${theme}]{color-scheme:${theme};--bg:`),theme);
+
+  // Controllers: a pending one can be approved, others revoked, never this browser; the list is read again after each.
+  let list=[{id:'me',name:'My <phone>',role:'owner'},{id:'ha',name:'Home Assistant',role:'control'},{id:'p"1',name:'Tablet',role:'pending'}];
+  answers={controllers:()=>list,'POST controllers':()=>({ok:true})};
+  await open('controllers');
+  let rows=el('controllers').innerHTML;
+  assert.match(rows,/My &lt;phone&gt;/);assert.match(rows,/<small>pending<\/small>/);
+  assert.deepEqual([...rows.matchAll(/data-controller="([^"]+)" data-does="(\w+)"/g)].map(m=>[m[1],m[2]]),[['ha','revoke'],['p&quot;1','approve']]);
+  calls.length=0;context.confirmed=[];list=list.slice(0,2);
+  await click('data-controller',{controller:'p"1',does:'approve'});
+  assert.deepEqual(calls,[{path:'controllers',body:{id:'p"1',action:'approve'}},{path:'controllers'}]);assert.doesNotMatch(el('controllers').innerHTML,/Tablet/);
+  calls.length=0;await click('data-controller',{controller:'ha',does:'revoke'});
+  assert.deepEqual(calls[0],{path:'controllers',body:{id:'ha',action:'revoke'}});assert.equal(context.confirmed.length,0,'as before, neither asks first');
+  // A second tap while the hub is answering sends nothing; a refusal is shown and the button works again.
+  let release;answers['POST controllers']=()=>new Promise(resolve=>release=resolve);calls.length=0;
+  const twice=button('data-controller',{controller:'ha',does:'revoke'}),first=content.onclick(twice);await content.onclick(twice);
+  assert.equal(posts().length,1);release({ok:true});await first;assert.equal(twice.b.disabled,false);
+  answers['POST controllers']=Error('Invalid approval or expired request.');calls.length=0;
+  await click('data-controller',{controller:'ha',does:'approve'});assert.deepEqual(note(),['Invalid approval or expired request.','true']);assert.equal(calls.length,1);
+  answers={controllers:Error('Request failed (500)')};await open('controllers');
+  assert.match(el('controllers').innerHTML,/could not be read/);assert.deepEqual(note(),['Request failed (500)','true']);
+  // An answer that arrives after leaving does not write to another screen.
+  let late;answers={controllers:()=>new Promise((resolve,reject)=>late=reject)};await open('controllers');await open('recovery');late(Error('too late'));await settle();
+  assert.equal(el('notice').textContent,'');
+
+  // Backups: the plain export needs no question, the sensitive one does; both are downloaded under their old names.
+  const links=[],realCreate=context.document.createElement,urls=[];
+  context.Blob=class{constructor(parts,options){this.text=parts.join('');this.type=options.type;}};
+  context.URL=class extends URL{static createObjectURL(blob){urls.push(blob);return 'blob:x';}static revokeObjectURL(){}};
+  context.document.createElement=()=>{const link={click(){links.push([link.href,link.download]);}};return link;};
+  answers={'backups/portable':{kind:'portable-setup'},'backups/full':{kind:'sensitive-hub-backup'}};
+  await open('backups');calls.length=0;context.confirmed=[];context.confirmAnswer=true;
+  await click('data-export',{export:'portable'});
+  assert.deepEqual(calls,[{path:'backups/portable'}]);assert.equal(context.confirmed.length,0);assert.deepEqual(links,[['blob:x','harmony-setup.json']]);
+  assert.deepEqual([JSON.parse(urls[0].text),urls[0].type],[{kind:'portable-setup'},'application/json']);
+  context.confirmAnswer=false;calls.length=0;await click('data-export',{export:'full'});
+  assert.deepEqual(context.confirmed,['This backup contains Wi-Fi and MQTT credentials and travels over local HTTP. Continue?']);assert.deepEqual(calls,[]);
+  context.confirmAnswer=true;await click('data-export',{export:'full'});assert.deepEqual(calls,[{path:'backups/full'}]);assert.equal(links[1][1],'harmony-sensitive-backup.json');
+  answers['backups/portable']=Error('A configuration change is in progress. Try the backup again.');await click('data-export',{export:'portable'});
+  assert.deepEqual(note(),['A configuration change is in progress. Try the backup again.','true']);assert.equal(links.length,2);
+  context.document.createElement=realCreate;context.URL=URL;delete context.Blob;
+
+  // Restore: size and JSON are checked, then it asks, then one write with the hub's current revision.
+  const pick=async(text,size=text.length)=>{const input={value:'x.json',disabled:false,files:[{size,text:async()=>text}]};await content.onchange({target:{closest:sel=>sel==='#restore-file'?input:null}});return input;};
+  let hubConfig={revision:12,activities:[],hubName:'Den'};const named=[];context.window.HarmonyNative={setHubName:name=>named.push(name)};
+  answers={configuration:()=>hubConfig,'POST backups/restore':body=>{hubConfig={revision:13,activities:[{id:'n',name:'New',steps:[]}],hubName:'Attic'};return {ok:true};},devices:{devices:[{id:'9',name:'Restored TV',commands:[]}]}};
+  calls.length=0;context.confirmed=[];
+  await pick('{}',500001);assert.deepEqual(note(),['Backup exceeds the browser restore limit. Use the desktop installer.','true']);
+  await pick('not json');assert.equal(el('notice').dataset.error,'true');assert.match(el('notice').textContent,/JSON/);assert.equal(context.confirmed.length,0);
+  context.confirmAnswer=false;const input=await pick('{"schemaVersion":1}');
+  assert.deepEqual(context.confirmed,['Replace the local setup with this backup? Existing native activities are restored only from the supplied backup.']);
+  assert.deepEqual(calls,[],'nothing is sent unless confirmed');assert.equal(input.value,'','the same file can be chosen again');assert.equal(input.disabled,false);
+  context.confirmAnswer=true;await pick('{"schemaVersion":1}');
+  assert.deepEqual(posts(),[{path:'backups/restore',body:{backup:{schemaVersion:1},revision:12}}],'the page\'s own revision (7) was old');
+  assert.equal(state.config.revision,13);assert.equal(state.devices[0].name,'Restored TV');assert.deepEqual(named,['Attic']);assert.deepEqual(note(),['Setup restored.','false']);
+  answers['POST backups/restore']=Error('Unsupported or malformed backup.');calls.length=0;await pick('{}');
+  assert.deepEqual(note(),['Unsupported or malformed backup.','true']);assert.equal(posts().length,1,'not sent again');
+  delete context.window.HarmonyNative;
+
+  // Home Assistant: the form shows the hub's settings and status, and saves them with one write.
+  assert.equal(X.mqttStatusText({enabled:false,status:{state:'connected',error:'x'}}),'MQTT disabled');
+  assert.equal(X.mqttStatusText({enabled:true}),'MQTT is starting...');
+  assert.equal(X.mqttStatusText({enabled:true,status:{state:'waiting_for_hub'}}),'Waiting for the hub service...');
+  assert.equal(X.mqttStatusText({enabled:true,status:{state:'disconnected',error:'Connection refused'}}),'MQTT disconnected: Connection refused');
+  answers={'integrations/mqtt':{enabled:true,broker:{host:'192.0.2.20',port:1884,username:'harmony'},status:{state:'connected'}},session:()=>({role:'owner'})};
+  await open('mqtt');
+  assert.deepEqual([el('mqtt-status').textContent,el('mqtt-enabled').checked,el('mqtt-host').value,el('mqtt-port').value,el('mqtt-user').value],['MQTT connected',true,'192.0.2.20',1884,'harmony']);
+  assert.match(content.innerHTML,/id="mqtt-port"[^>]*type="number"[^>]*min="1" max="65535"/);assert.match(content.innerHTML,/id="mqtt-password"[^>]*type="password"/);
+  calls.length=0;el('mqtt-port').value='1885';el('mqtt-password').value='secret';answers['POST integrations/mqtt']={enabled:true,status:{state:'connecting'}};await submit();
+  assert.deepEqual(calls,[{path:'integrations/mqtt',body:{enabled:true,host:'192.0.2.20',port:1885,username:'harmony',password:'secret'}}]);
+  assert.equal(el('mqtt-status').textContent,'Connecting to MQTT...');assert.deepEqual(note(),['MQTT settings saved.','false']);
+  answers['POST integrations/mqtt']=Error('Invalid MQTT settings.');await submit();assert.deepEqual(note(),['Invalid MQTT settings.','true']);
+  // The session poll keeps the status line current, only while this screen is open, and leaves what was typed alone.
+  el('mqtt-host').value='typed';answers['integrations/mqtt']={enabled:true,broker:{host:'other'},status:{state:'disconnected'}};calls.length=0;await X.pollSession();
+  assert.equal(el('mqtt-status').textContent,'MQTT disconnected');assert.equal(el('mqtt-host').value,'typed');assert.deepEqual(calls.map(c=>c.path),['session','integrations/mqtt']);
+  answers.session=Error('down');await X.pollSession();assert.equal(el('mqtt-status').textContent,'MQTT connection status unavailable');
+  answers.session=()=>({role:'owner'});await open('recovery');calls.length=0;await X.pollSession();assert.deepEqual(calls.map(c=>c.path),['session']);
+  answers={'integrations/mqtt':Error('Request failed (500)')};await open('mqtt');assert.deepEqual(note(),['Request failed (500)','true']);
+
+  // Wi-Fi: status, health and history in the same words as the original UI.
+  const old=vm.createContext({escape:value=>String(value)});vm.runInContext(appSource.slice(appSource.indexOf('function wifiStatusText('),appSource.indexOf('function wifiLogHtml(')),old);
+  const net={available:true,ssid:'Home <WiFi>',state:'COMPLETED',ip:'192.168.1.50',signalDbm:-71,reconnects:3,reconnectsSince:1790000000,events:[{event:'start',time:0},{event:'up',time:1790000000,seconds:12},{event:'down',time:1790000100,reason:'<b>'}]};
+  for(const n of [net,{...net,state:'ASSOCIATING',ip:''},{available:false},null,{state:'COMPLETED',signalDbm:-83,reconnects:1},{state:'COMPLETED',signalDbm:-50}])
+    for(const name of ['wifiStatusText','wifiHealthText'])assert.equal(X[name](n),old[name](n),name);
+  for(const event of [{event:'start'},{event:'up'},{event:'up',seconds:12},{event:'down'},{event:'down',silent:true},...Array.from({length:26},(_,reason)=>({event:'down',reason,local:reason%2===0,signalDbm:-80}))])
+    assert.equal(X.wifiEventText(event),old.wifiEventText(event));
+  assert.equal(X.wifiEventText({event:'down',reason:4,signalDbm:-80}),'Disconnected: reason 4, no activity seen. Signal before: -80 dBm');
+  answers={'network/status':net};await open('wifi');
+  assert.equal(el('wifi-status').textContent,'Connected to Home <WiFi> (192.168.1.50).');assert.match(el('wifi-health').textContent,/^Signal -71 dBm \(weak\)\. 3 reconnects since /);
+  assert.equal(el('wifi-health').hidden,false);assert.equal(el('wifi-log').hidden,false);
+  const log=el('wifi-events').innerHTML;assert.ok(log.indexOf('Reconnected after 12 s')<log.indexOf('Hub started')&&log.includes('Time not known')&&!log.includes('<b>'),'newest first, escaped');
+  answers={'network/status':{available:false}};await open('wifi');assert.equal(el('wifi-health').hidden,true);assert.equal(el('wifi-log').hidden,true);
+  answers={'network/status':Error('x')};await open('wifi');assert.equal(el('wifi-status').textContent,'The current network could not be read.');assert.equal(el('notice').textContent,'');
+  // Changing it is one write, then a separate confirmation.
+  calls.length=0;el('wifi-ssid').value=' New net';el('wifi-password').value='password1';await submit();
+  assert.deepEqual(calls,[{path:'network/wifi',body:{ssid:' New net',password:'password1'}}]);
+  assert.deepEqual(note(),['Trying the new network. Reconnect and confirm it within 90 seconds, or the hub will restore the old network.','false']);
+  calls.length=0;await click('data-confirm-wifi');assert.deepEqual(calls,[{path:'network/confirm',body:{}}]);assert.deepEqual(note(),['New Wi-Fi connection confirmed.','false']);
+  answers={'POST network/wifi':Error('Enter a Wi-Fi name and an 8-63 character WPA password.'),'POST network/confirm':Error('The new network is not connected yet.')};
+  calls.length=0;await submit();assert.deepEqual(note(),['Enter a Wi-Fi name and an 8-63 character WPA password.','true']);
+  await click('data-confirm-wifi');assert.deepEqual(note(),['The new network is not connected yet.','true']);assert.equal(calls.length,2,'a failed write is not sent again');
+
+  // Reboot asks first; the notes are on the same screen.
+  answers={};await open('recovery');
+  for(const words of [/USB recovery remains available through the desktop tool\. A stock factory reset can remove this installation\./,/Fresh setup is experimental until the separate blank-hub recovery test passes\./,/This connection uses local HTTP\. Pairing does not encrypt traffic\. Do not expose this hub to the internet\./])assert.match(content.innerHTML,words);
+  calls.length=0;context.confirmed=[];context.confirmAnswer=false;await click('data-reboot');assert.deepEqual(context.confirmed,['Reboot the hub?']);assert.deepEqual(calls,[]);
+  context.confirmAnswer=true;await click('data-reboot');assert.deepEqual(calls,[{path:'maintenance/reboot',body:{}}]);assert.equal(state.online,false);assert.deepEqual(note(),['Hub is rebooting.','false']);
+  answers={'POST maintenance/reboot':Error('x')};state.online=true;await click('data-reboot');assert.equal(state.online,true);assert.deepEqual(note(),['x','true']);
+}
+console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do what the original page did, with its questions, messages and owner-only rule');
 // Typing: what is sent for each change, in order, in chunks.
 {
   assert.equal(X.typingPlan('','abc'),'abc');assert.equal(X.typingPlan('abc','abcd'),'d');assert.equal(X.typingPlan('abc','ab'),'\b');
