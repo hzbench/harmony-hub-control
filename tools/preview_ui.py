@@ -88,6 +88,24 @@ mqtt = {"ok": True, "enabled": True, "broker": {"host": "192.0.2.20", "port": 18
 
 
 session_role = {"role": "owner"}   # --role control answers as a paired controller who is not the owner
+# --role unpaired starts as a browser this hub does not know. A pairing request is granted by itself: the Pair button
+# is "pressed", or the owner approves, this many seconds after it was asked for.
+PAIRING_SECONDS = 6
+pairing = {"claimed": True, "button": True, "since": 0.0, "pressing": False, "before": "unpaired"}
+
+
+def session():
+    """Who this browser is, as GET session reports it."""
+    if pairing["since"] and time.time() - pairing["since"] >= PAIRING_SECONDS:
+        session_role["role"] = "owner" if pairing["pressing"] else "control"
+        pairing.update(since=0.0, pressing=False, claimed=True)
+    answer = {"role": session_role["role"], "claimed": pairing["claimed"], "buttonAvailable": pairing["button"]}
+    if answer["role"] != "unpaired":
+        answer.update(id="fixture", csrf="fixture", buttonPending=pairing["pressing"])
+    return answer
+
+
+NATIVE_ACTIVITIES = {"activities": [{"id": "31415926", "label": "Watch a Movie", "type": "WatchTv", "note": "fixture"}]}
 # With --slow N an activity start takes N seconds and can be cancelled, so its progress can be watched on a phone.
 slow = {"seconds": 0, "started": 0.0, "cancelled": False, "request": {}}
 
@@ -107,7 +125,7 @@ class Preview(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         responses = {"/api/v1/updates/status": {"ok": True, "version": installed["version"], "pending": False, "result": installed["result"]},
-                     "/api/v1/session": {"role": session_role["role"], "id": "fixture", "csrf": "fixture", "buttonAvailable": True},
+                     "/api/v1/session": session(), "/api/v1/activities/native": NATIVE_ACTIVITIES,
                      "/api/v1/configuration": configuration, "/api/v1/devices": {"devices": devices},
                      "/api/v1/bluetooth/devices": {"devices": bluetooth_devices}, "/api/v1/network/devices": {"devices": network_devices()},
                      "/api/v1/network/status": network_status(), "/api/v1/controllers": controllers, "/api/v1/integrations/mqtt": mqtt,
@@ -168,7 +186,21 @@ class Preview(BaseHTTPRequestHandler):
                                "analysis": "Raw timing captured (fixture)."})
         if self.path == "/api/v1/bluetooth/pair":
             return self.reply({"ok": True, "responseRaw": "--- adapter ---\nhci0: UP RUNNING (fixture, %s)" % body.get("action")})
-        if self.path == "/api/v1/controllers/upgrade":
+        if self.path in ("/api/v1/controllers/request", "/api/v1/controllers/upgrade"):  # granted after a few seconds
+            button = self.path.endswith("upgrade") or bool(body.get("button"))
+            pairing.update(since=time.time(), pressing=button, before=session_role["role"])
+            if self.path.endswith("request"):
+                session_role["role"] = "pending"
+            return self.reply({"ok": True, "role": session_role["role"], "csrf": "fixture"})
+        if self.path == "/api/v1/controllers/claim":
+            if body.get("code") != "fixture-code":
+                return self.reply({"error": "The installer code is incorrect or has been used."}, 403)
+            session_role["role"] = "owner"
+            pairing["claimed"] = True
+            return self.reply({"ok": True, "role": "owner", "csrf": "fixture"})
+        if self.path == "/api/v1/controllers/cancel":
+            session_role["role"] = pairing["before"]
+            pairing.update(since=0.0, pressing=False)
             return self.reply({"ok": True})
         if self.path == "/api/v1/operations" and body.get("action") == "cancel":
             slow["cancelled"] = True
@@ -184,6 +216,9 @@ class Preview(BaseHTTPRequestHandler):
             return self.reply({"id": "fixture-activity", "state": "running" if slow["seconds"] else "completed"}, 202)
         if body.get("revision") != configuration["revision"]:
             return self.reply({"error": "Configuration changed in another browser. Reload before saving."}, 409)
+        if self.path == "/api/v1/setup":
+            configuration.update(setupMode=body["mode"], revision=configuration["revision"] + 1)
+            return self.reply({"ok": True})
         if self.path == "/api/v1/devices" and body.get("action") == "create-profile":
             device_id = str(max(int(d["id"]) for d in devices) + 1)
             devices.append(dict(id=device_id, **{k: body[k] for k in ("name", "manufacturer", "model", "type")},
@@ -231,8 +266,13 @@ if __name__ == "__main__":
                               "this fixture, and stop it when you're done.")
     parser.add_argument("--slow", type=float, default=0, metavar="SECONDS",
                          help="Make an activity start take this long (and be cancellable) instead of finishing at once.")
-    parser.add_argument("--role", choices=["owner", "control"], default="owner",
-                         help="Answer as this kind of browser: 'control' is a paired controller who is not the owner.")
+    parser.add_argument("--role", choices=["owner", "control", "unpaired"], default="owner",
+                         help="Answer as this kind of browser: 'control' is a paired controller who is not the owner, "
+                              "'unpaired' has to pair first (granted by itself after a few seconds).")
+    parser.add_argument("--unclaimed", action="store_true",
+                         help="With --role unpaired: a hub without an owner (installer code: fixture-code).")
+    parser.add_argument("--no-pair-button", action="store_true", help="Answer as a hub whose Pair button is not available.")
+    parser.add_argument("--first-run", action="store_true", help="Answer as a hub on which no setup was chosen yet.")
     parser.add_argument("--restored", metavar="ACTIVITY", nargs="?", const="",
                          help="Answer as a hub that restarted: with an activity ID (watch) while it was running, "
                               "without one in the middle of a switch.")
@@ -241,6 +281,9 @@ if __name__ == "__main__":
         activity_state.update(activityId=args.restored, estimated=True, restored=True)
     slow["seconds"] = args.slow
     session_role["role"] = args.role
+    pairing.update(claimed=not args.unclaimed, button=not args.no_pair_button)
+    if args.first_run:
+        configuration["setupMode"] = "unselected"
     if args.host not in ("127.0.0.1", "localhost") and not args.allow_lan:
         parser.error(f"binding to {args.host} exposes this unauthenticated fixture to your "
                       f"network - pass --allow-lan to confirm that's intended.")
