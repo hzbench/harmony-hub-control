@@ -106,14 +106,14 @@ permission as starting one:
 | ID | Effect |
 | --- | --- |
 | `-1` | Stop: send the running activity's exit steps |
-| `-2` | "It's off": forget the running activity and send nothing |
+| `-2` | "It's off": forget the running activity and send nothing (only while `restored`, otherwise 409) |
 
 After either one, `activities/state` reports `power-off`. With a saved activity, `"fixState":true`
 sends its start steps again without the usual skipping.
 
 The hub remembers the running activity in `/data/codex/local/activity-last.json`, written only when it
 changes, so Stop and switching work as before after the hub or its activity service restarts. Starting up
-sends no commands. An activity request that was waiting or under way at the restart ends as `failed` and
+sends no commands, and until an activity succeeds no power-on step is skipped. An activity request that was waiting or under way at the restart ends as `failed` and
 is never carried out later.
 
 After such a restart `activities/state` includes `"restored":true` until the next activity, Stop or

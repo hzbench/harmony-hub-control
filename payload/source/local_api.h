@@ -908,6 +908,13 @@ static void local_activity_run(int fd, const cJSON *body, const struct local_con
     cJSON_ArrayForEach(a, lj_get(config, "activities")) if (!strcmp(lj_str(a, "id"), lj_str(body, "activityId"))) request = cJSON_Duplicate(a, 1);
     if (!strcmp(lj_str(body, "activityId"), "-1")) request = lj_parse("{\"id\":\"power-off\",\"name\":\"Power off\",\"steps\":[],\"exitSteps\":[],\"stopAll\":true}");
     /* "It's off": the core forgets the running activity and sends nothing. Reported like a finished Stop. */
+    if (!strcmp(lj_str(body, "activityId"), "-2")) {
+        /* Only for a restored state: a page that has not caught up must not forget what another one just started. */
+        cJSON *state = lj_read(LOCAL_OPS "/activity-state.json", 4096);
+        int restored = cJSON_IsTrue(lj_get(state, "restored"));
+        cJSON_Delete(state);
+        if (!restored) { local_error(fd, "409 Conflict", "The activity has changed since. Refresh and check."); goto done; }
+    }
     if (!strcmp(lj_str(body, "activityId"), "-2")) { cJSON_Delete(request); request = lj_parse("{\"id\":\"power-off\",\"name\":\"It's off\",\"steps\":[],\"exitSteps\":[],\"forget\":true}"); }
     if (!request) { local_error(fd, "404 Not Found", "Local activity not found. Native activities have not been converted."); goto done; }
     if (cJSON_IsTrue(lj_get(body, "fixState"))) cJSON_AddBoolToObject(request, "fixState", 1);

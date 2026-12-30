@@ -159,7 +159,8 @@ local function step(action, op)
   end
   return delay(tonumber(action.delayMs) or 0, op)
 end
-function M.runActivity(op, previous)
+-- `unconfirmed`: the previous activity was read back after a restart, so its devices may have lost power since.
+function M.runActivity(op, previous, unconfirmed)
   local activity = op.request
   if type(activity) ~= "table" or type(activity.steps) ~= "table" then return nil, "Invalid activity" end
   if activity.forget then return true end -- "It's off": nothing is sent, not even the exit steps.
@@ -177,7 +178,7 @@ function M.runActivity(op, previous)
     end
   end
   local prior = {}
-  if previous and not activity.fixState then for _, action in ipairs(previous.steps or {}) do if action.deviceId then prior[action.deviceId] = true end end end
+  if previous and not activity.fixState and not unconfirmed then for _, action in ipairs(previous.steps or {}) do if action.deviceId then prior[action.deviceId] = true end end end
   for _, action in ipairs(activity.steps) do
     if not (action.role == "power-on" and prior[action.deviceId]) then
       local ok, err = step(action, op); if not ok then return nil, err end
@@ -223,6 +224,8 @@ end
 local function activities()
   local saved = loadActivity()
   local previous = saved and saved.request
+  -- Until something succeeds, power-on steps are sent again rather than skipped for devices assumed to be on.
+  local unconfirmed = saved ~= nil
   write(ROOT .. "activity-state.json", {activityId = saved and saved.activityId or "", estimated = true, restored = saved and true or nil})
   -- Nothing asked for before a restart may run after it: whoever pressed the button may be long gone.
   local current = read(ROOT .. "activity-current")
@@ -244,7 +247,8 @@ local function activities()
       if op and op.kind == "activity" and op.state == "queued" then
         op.state = "running"; write(ROOT .. current .. ".json", op)
         if type(op.request) == "table" and not op.request.forget then saved = saveActivity(saved, "", previous) end
-        local called, ok, err = protected(M.runActivity, op, previous)
+        local called, ok, err = protected(M.runActivity, op, previous, unconfirmed)
+        if ok then unconfirmed = false end
         if not called then err = tostring(ok); ok = nil end
         op.state = ok and "completed" or err == "cancelled" and "cancelled" or "failed"
         op.result = {ok = ok and true or false, error = err, stateEstimated = true}

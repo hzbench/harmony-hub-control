@@ -197,7 +197,8 @@ function announceStatus(text) {const live=$('sr-status');if(live)live.textConten
 // After a hub restart the list starts with what the hub remembered, until the next start or stop. When the restart came
 // in the middle of a switch no activity is claimed to be running, so no row has a Stop: it is offered here instead.
 function restoredHtml() {
-  if(!restoredActivity)return '';
+  // While a start or fix runs, what was restored is out of date.
+  if(!restoredActivity||(activityOperation?.shown&&activityOperation.kind!=='stop'))return '';
   const running = activeActivity(), stopping = !running && activityOperation?.shown && activityOperation.kind==='stop';
   const text = running ? `The hub restarted and restored “${escape(running.name)}” as running. Nothing was sent. If it is off, say so.`
     : 'The hub restarted and restored the last activity, but not whether its devices are still on. Nothing was sent.';
