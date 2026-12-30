@@ -299,9 +299,9 @@ do
     run("music"); sends("tv:Off amp:On", "the same switch after a restart")
     assert(state().activityId == "music" and state().restored == nil and last().activityId == "music")
     -- A restored activity is unconfirmed: a power cut may have switched the device off, so power-on is sent again.
-    run("stop"); run("tv"); sent = {}; run("tv"); sends("tv:HDMI1", "no second power-on without a restart")
-    restart(reboot); run("tv"); sends("tv:On tv:HDMI1", "power-on again after a restart")
-    run("tv"); sends("tv:HDMI1", "confirmed once that succeeded")
+    run("stop"); run("tv"); sent = {}; run("tv"); sends("amp:Off tv:HDMI1", "no second power-on without a restart")
+    restart(reboot); run("tv"); sends("amp:Off tv:On tv:HDMI1", "power-on again after a restart")
+    run("tv"); sends("amp:Off tv:HDMI1", "confirmed once that succeeded")
     -- In the middle of a switch: the old activity is kept, nothing is claimed to be on, the rest is not sent.
     run("tv"); sent = {}
     local switching = queue("slow"); pump(5); sends("tv:Off amp:Off fan:On", "half a switch")
