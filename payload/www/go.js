@@ -901,7 +901,7 @@ function renderDeviceEdit(ctx) {
   const device = ownDevice(ctx);if(!device)return;
   if(device.transport==='roku')return go('#/roku','',{replace:true});   // changed on its own screen
   searchFor = '';   // Find profile starts again from this device
-  const bluetooth = device.transport==='bluetooth', id = escape(device.id), revision = state.devicesRevision ?? state.config.revision, source = state.config.deviceSetup?.[device.id]?.source;
+  const bluetooth = device.transport==='bluetooth', id = escape(device.id), revision = Math.min(state.devicesRevision ?? state.config.revision, state.config.revision), source = state.config.deviceSetup?.[device.id]?.source;
   const to = name => routeHash(name,device.id);
   ctx.setTitle(device.name);
   ctx.content.innerHTML = `<form class="card-form" id="device-form">${inputField('Name','device-name',device.name,'required maxlength="100"')}
