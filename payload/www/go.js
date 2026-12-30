@@ -149,7 +149,7 @@ const activeActivity = () => state.config?.activities?.find(a=>a.id===readLocal(
 // The Android app keeps Play / Mute / Volume − / Volume + / OK buttons on the lock screen while an
 // activity runs. It cannot work out which command each one sends, so the page does:
 // the same choice the hardware volume keys make. An empty string means nothing is running.
-// OK must stay last: released versions of the app keep only the first four buttons.
+// OK is last so that released versions of the app, which keep the first four, never lose one of those to it.
 const LOCK_SCREEN_BUTTONS = [['play','Play'],['mute','Mute'],['volumedown','Volume down'],['volumeup','Volume up'],['ok','OK']];
 function announceRunning() {
   const activity = activeActivity();
