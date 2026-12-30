@@ -5,7 +5,8 @@
 const $ = id => document.getElementById(id);
 // state.online: null = connecting (first load / retrying), true, false.
 // Falsy for null and false, so `!state.online` guards behave like app.js's.
-const state = {session:null, config:null, devices:[], online:null, hold:null};
+// draft: the new device being set up; retry: what "Try another profile" needs; pick: a profile chosen for a saved device.
+const state = {session:null, config:null, devices:[], online:null, hold:null, draft:null, retry:null, pick:null};
 const owner = () => state.session?.role === 'owner';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const readLocal = (key, fallback='') => {try{return localStorage.getItem(key) || fallback;}catch{return fallback;}};
@@ -72,7 +73,7 @@ const OFFLINE_NOTICE = 'The hub is disconnected. Check the connection and try ag
 const TIMEOUT_MESSAGE = 'The hub did not answer in time. Try again.', UNREACHABLE_MESSAGE = 'Could not reach the hub. Check the connection and try again.';
 const BUSY_MESSAGE = 'The hub is busy. Try again.';
 async function api(path, body) {
-  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),12000);
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),path==='commands/learn'?25000:12000);
   try {
     const attempt=async()=>{
       const response=await fetch('/api/v1/'+path,{credentials:'same-origin',cache:'no-store',signal:controller.signal,
@@ -126,7 +127,9 @@ async function loadDevices() {
   announceRunning();
 }
 
-const SCREEN_HANDLERS = ['onclick','onpointerdown','onpointermove','onpointerup','onpointercancel','onpointerleave','oncontextmenu','onkeydown','onsubmit','onchange'];
+const SCREEN_HANDLERS = ['onclick','onpointerdown','onpointermove','onpointerup','onpointercancel','onpointerleave','oncontextmenu','onkeydown','onsubmit','onchange','oninput'];
+// Back from a screen about a saved device goes to its editor; without a device, to `otherwise`.
+const ofDevice = otherwise => ([id]) => id ? routeHash('device-edit',id) : routeHash(otherwise);
 const screens = {
   // render(ctx) fills ctx.content; ctx.params are the decoded route params.
   // tab: which bottom tab it belongs to (tab screens show the connectivity
@@ -134,8 +137,25 @@ const screens = {
   activities: {title:'Activities', tab:'activities', render:renderActivities},
   devices: {title:'Devices', tab:'devices', render:renderDevices},
   setup: {title:'Setup', tab:'setup', reserveNotice:true, render:renderSetup},
-  // Rokus are devices: they are added from Add device in the original UI and Back goes to that device list.
-  roku: {title:'Roku', parent:'devices', backTo:'/#devices', reserveNotice:true, render:renderRoku},
+  // Devices as the owner sets them up (the Devices tab is for using them).
+  manage: {title:'Devices', parent:'setup', reserveNotice:true, render:renderManage},
+  'device-edit': {title:'Edit device', parent:'manage', reserveNotice:true, render:renderDeviceEdit},
+  'add-device': {title:'Add device', parent:'manage', reserveNotice:true, render:renderAddDevice},
+  'add-bluetooth': {title:'Add device', parent:'add-device', reserveNotice:true, render:renderAddBluetooth},
+  // Find, import and pick commands: with a device ID for that saved device, without one for the device being set up.
+  'find-profile': {title:'Find a profile', parent:'add-device', backTo:ofDevice('add-device'), reserveNotice:true, render:renderFindProfile},
+  'import-profile': {title:'Import a profile', parent:'add-device', backTo:ofDevice('add-device'), reserveNotice:true, render:renderImportProfile},
+  'add-learn': {title:'Learn a command', parent:'add-device', reserveNotice:true, render:renderAddLearn},
+  'add-details': {title:'Device details', parent:'add-device', backTo:()=>state.draft?.flow==='learn'?'#/add-learn':routeHash(state.draft?.pending?.from||'add-device'), reserveNotice:true, render:renderAddDetails},
+  'pick-commands': {title:'Choose commands', parent:'add-details', backTo:([id])=>id?routeHash(state.pick?.from||'device-edit',id):'#/add-details', reserveNotice:true, render:renderPickCommands},
+  'add-review': {title:'Review', parent:'add-details', backTo:()=>state.draft?.flow!=='learn'&&state.draft?.pending?.reviewed?'#/pick-commands':'#/add-details', reserveNotice:true, render:renderAddReview},
+  'test-device': {title:'Test', parent:'manage', backTo:ofDevice('manage'), reserveNotice:true, render:renderTestDevice},
+  'test-failed': {title:'No response', parent:'manage', backTo:ofDevice('manage'), reserveNotice:true, render:renderTestFailed},
+  learn: {title:'Learn a command', parent:'manage', backTo:ofDevice('manage'), reserveNotice:true, render:renderLearn},
+  'bluetooth-key': {title:'Add key command', parent:'manage', backTo:ofDevice('manage'), reserveNotice:true, render:renderBluetoothKey},
+  'device-buttons': {title:'Remote buttons', parent:'manage', backTo:ofDevice('manage'), reserveNotice:true, render:renderDeviceButtons},
+  // Rokus are devices: they are added from Add device, and Back goes to the device list.
+  roku: {title:'Roku', parent:'manage', reserveNotice:true, render:renderRoku},
   update: {title:'Software update', parent:'setup', reserveNotice:true, render:renderUpdate},
   settings: {title:'Settings', parent:'setup', reserveNotice:true, render:renderSettings},
   controllers: {title:'Controllers', parent:'settings', reserveNotice:true, render:renderControllers},
@@ -231,14 +251,13 @@ function activityRow(activity) {
     ${action}
   </div>`;
 }
-// Setup is a short list of links: to screens here, and into the original pages, which keep device
-// setup, IR learning, Bluetooth pairing and activity steps.
+// Setup is a short list of links: to screens here, and into the original pages, which keep activity steps.
 // The fifth column says the hub only lets the owner use it, so a controller is never shown it (it would
 // only answer "Only the hub owner can..."). A new owner-only screen is hidden from controllers by
 // adding it here with `true`; the screens themselves keep their message for a direct address.
 const SETUP_LINKS = [
   ['#/update','Archive','Software update','Install a new version of the hub’s software',true],
-  ['/#devices','Radio','Devices','Add infrared, Bluetooth or Roku devices; learn IR codes',true],
+  ['#/manage','Radio','Devices','Add infrared, Bluetooth or Roku devices; learn IR codes',true],
   ['/#activities','SlidersHorizontal','Activities','Create activities; edit their steps and remote layouts',true],
   ['#/settings','Settings','Settings','Controllers, backups, Home Assistant, Wi-Fi and reboot',true],
 ];
@@ -737,11 +756,834 @@ function renderRoku(ctx) {
     } catch(error) {say(error.message,true);}
   };
 }
+// ---- Devices: the list to edit, the editor, adding, learning and testing ----
+// Every step is a screen of its own, so the phone's Back goes one step back. What a new infrared device has so far is
+// kept in state.draft until it is saved or discarded; nothing reaches the hub before the last step.
+const OWNER_ONLY_DEVICES = 'Only the hub owner can add or change devices.';
+const DISCARD_SETUP = 'Discard this unsaved device setup?';
+// A device ID after these names means commands for that saved device; without one they are steps of a new device's setup.
+const SETUP_ROUTES = ['add-device','add-bluetooth','add-learn','add-details','add-review','find-profile','import-profile','pick-commands'];
+const inSetup = ({name, params}) => SETUP_ROUTES.includes(name)&&!params.length;
+let screenVisit = 0;   // counts the screens shown: an answer that arrives after leaving its screen must not touch the next one
+let arriving = null;   // the message to show on the screen that is opened next
+let setupHash = '';    // the setup step on screen, to stay on when someone declines to discard the setup
+const onThisScreen = () => {const visit = screenVisit;return () => visit===screenVisit;};
+// Opens a screen, with a message on it. `replace` leaves the current one out of the Back history.
+function go(hash, message='', {error=false, replace=false}={}) {
+  arriving = message ? [message,error] : null;
+  if(replace||hash===location.hash)history.replaceState(null,'',hash);else history.pushState(null,'',hash);
+  show();
+}
+// Runs a button's action once, saying what it is doing. An error is shown only while its screen is still there.
+async function work(button, label, task) {
+  if(button.disabled)return;
+  const here = onThisScreen(), text = button.textContent;
+  button.disabled = true;button.textContent = label;
+  try {await task(here);} catch(error) {if(here())notice(error.message,true);}
+  finally {button.disabled = false;button.textContent = text;}
+}
+async function refreshDevices() {
+  // Read first and put in place last: an editor opened in between has the old revision with the old or new devices, so
+  // the hub can still refuse what it saves. An answer that was overtaken by a save is older than what the page has.
+  const fresh = await api('configuration');
+  await loadDevices();
+  if(!(fresh.revision<state.config?.revision))state.config = fresh;
+}
+// One revision-checked write. Without a `revision` it uses the hub's current one: this page can have been open for
+// days, and adding or removing something overwrites nobody's work. The write is reported as done even if reading the
+// result back fails (`stale`), so nobody is led to send it twice.
+async function saveChange(path, body, revision) {
+  const result = await api(path,{...body, revision:revision??(await api('configuration')).revision});
+  try {await refreshDevices();return {result, stale:false};} catch {return {result, stale:true};}
+}
+// The same for a change to the configuration itself. `change` gets the hub's current one; false gives up.
+async function saveConfiguration(change) {
+  const fresh = await api('configuration');
+  if(change(fresh)===false)return false;
+  await api('configuration',{revision:fresh.revision, configuration:fresh});
+  state.config = {...fresh, revision:fresh.revision+1};
+  try {await refreshDevices();} catch {/* api() has flagged the connection */}
+  return true;
+}
+const NOT_REFRESHED = 'but the view could not refresh. Reconnect to open it.';
+const goSaved = (hash, what, stale, options={}) => go(hash, stale?`${what}, ${NOT_REFRESHED}`:`${what}.`, {...options, error:stale});
+const editHash = device => routeHash('device-edit',device.id);
+// The saved device a screen is about. Null (and an explanation on screen) when there is none to work on.
+function ownDevice(ctx, transport='') {
+  const device = owner() && state.devices.find(d=>d.id===ctx.params[0]);
+  if(device&&(!transport||device.transport===transport))return device;
+  placeholder(ctx, !owner()?OWNER_ONLY_DEVICES:device?'This is not available for this device.':'This device no longer exists.');
+  return null;
+}
+// A setup step without its setup: the phone's Back after saving or discarding, or a reload. Back goes on to the screen before.
+function staleStep(ctx, wasOpen) {
+  ctx.content.innerHTML = '<div class="placeholder"><p>This device setup is no longer open.</p><a href="#/manage">Devices</a></div>';
+  if(wasOpen)history.back();
+}
+const inputField = (label, id, value='', attributes='') => `<label for="${id}">${escape(label)}</label><input id="${id}" name="${id}" value="${escape(value)}" autocomplete="off" ${attributes}>`;
+const actionRow = (href, glyph, name) => `<div class="row compact"><a class="row-main" href="${href}"><span class="row-icon neutral">${icon(glyph)}</span><span class="row-text"><strong>${name}</strong></span>${icon('ChevronRight')}</a></div>`;
+const CANCEL_SETUP = '<button class="card-button" type="button" data-cancel-setup>Cancel setup</button>';
+function deviceTypeOptions(selected='Television') {
+  const types=['Television','Audio','Media Player','Other'];
+  if(!types.includes(selected))types.unshift(selected);
+  return types.map(type=>`<option ${type===selected?'selected':''}>${escape(type)}</option>`).join('');
+}
+function defaultLayout(commands) {
+  return CONTROLS.map(([slot,label,,aliases])=>{const command=matchCommand(commands,aliases)?.name;
+    if(slot==='play'&&norm(command)==='playpause')label='Play / pause';
+    if(slot==='input'&&['inputup','inputnext'].includes(norm(command)))label='Next input';
+    return {slot,label,command};}).filter(b=>b.command);
+}
+function deviceTestStatus(device) {
+  if(!device.commands.length)return 'No commands yet';
+  const record=state.config.deviceSetup?.[device.id];
+  return record?.status==='responded'?`${record.testedCommand} confirmed`:record?.status==='no-response'?'Test did not respond':'Not tested here';
+}
+// ---- The list ----
+function manageRow(device) {
+  const name = escape(device.name), roku = device.transport==='roku', count = (device.commands||[]).length;
+  const model = device.name===`${device.manufacturer} ${device.model}` ? '' : roku ? (device.model==='tv'?'Roku TV':'Roku player') : `${device.manufacturer||'Bluetooth'} ${device.model||device.type||''}`;
+  const facts = `${count} ${count===1?'command':'commands'}${device.transport==='ir'?` · ${deviceTestStatus(device)}`:''}`;
+  const inside = `<span class="row-icon neutral">${icon(Object.hasOwn(DEVICE_ICONS,device.type)?DEVICE_ICONS[device.type]:'Radio')}</span><span class="row-text"><strong>${name}</strong>${model?`<small>${escape(model)}</small>`:''}<small>${escape(facts)}</small></span>${icon('ChevronRight')}`;
+  const remote = routeHash('device',device.id);
+  if(!owner())return `<div class="row"><a class="row-main" href="${remote}" title="Open ${name} remote">${inside}</a></div>`;
+  return `<div class="row"><a class="row-main" href="${roku?'#/roku':editHash(device)}" title="Edit ${name}">${inside}</a><a class="row-action" href="${remote}" aria-label="Open ${name} remote" title="Open ${name} remote">${icon('Radio')}</a></div>`;
+}
+const manageHtml = () => `${owner()?`<a class="add-row" href="#/add-device">${icon('Plus')}Add device</a>`:''}
+  <div class="list">${state.devices.map(manageRow).join('')||'<div class="placeholder"><p>No saved devices.</p></div>'}</div>
+  ${owner()&&state.devices.some(d=>d.transport==='roku')?'<p class="edit-hint">Rokus are managed on the <a href="#/roku">Roku screen</a>.</p>':''}`;
+function renderManage(ctx) {
+  const here = onThisScreen();let shown = '';
+  const draw = () => {const html = manageHtml();if(html!==shown)ctx.content.innerHTML = shown = html;};
+  draw();
+  // The page may have been open for days: what is edited next starts from what the hub has now.
+  return refreshDevices().then(()=>{if(here())draw();}, error=>{if(here()&&!$('notice').textContent)notice(error.message,true);});
+}
+// ---- The editor of a saved device, and the Bluetooth form ----
+const BLUETOOTH_TYPES = [['btkeyboard','Bluetooth keyboard'],['fire','Fire TV'],['btkeyboard-nexus','Nexus keyboard'],['ps3','PlayStation 3'],['wii','Nintendo Wii']];
+const BLUETOOTH_ACTIONS = [['pairing_on','Start pairing'],['adapter_status','Check pairing'],['pairing_off','Finish pairing']];
+const bluetoothFields = (type, address) => `<label for="bt-type">Profile</label><select id="bt-type">${BLUETOOTH_TYPES.map(([value,label])=>`<option value="${value}"${value===type?' selected':''}>${label}</option>`).join('')}</select>
+  ${inputField('Paired address','bt-address',address,'pattern="[0-9A-Fa-f:]{17}" autocapitalize="none" spellcheck="false"')}
+  <div class="form-actions">${BLUETOOTH_ACTIONS.map(([action,label])=>`<button class="card-button" type="button" data-bluetooth="${action}">${label}</button>`).join('')}</div><pre id="bt-result" class="result" hidden></pre>`;
+const bluetoothAction = button => work(button,'Asking the hub…',async here=>{
+  const result = await api('bluetooth/pair',{action:button.dataset.bluetooth, type:$('bt-type').value, name:'Harmony Keyboard', bdaddr:$('bt-address').value});
+  if(!here())return;
+  notice('');$('bt-result').hidden = false;$('bt-result').textContent = result.responseRaw||result.error||'Pairing request sent.';
+});
+const makeFields = (manufacturer, model, type) => `<div class="fields"><div>${inputField('Brand','manufacturer',manufacturer,'required')}</div><div>${inputField('Model','model',model,'required')}</div></div>
+  <label for="device-type">Device type</label><select id="device-type">${deviceTypeOptions(type||undefined)}</select>`;
+function renderDeviceEdit(ctx) {
+  const device = ownDevice(ctx);if(!device)return;
+  if(device.transport==='roku')return go('#/roku','',{replace:true});   // changed on its own screen
+  searchFor = '';   // Find profile starts again from this device
+  const bluetooth = device.transport==='bluetooth', id = escape(device.id), revision = state.config.revision, source = state.config.deviceSetup?.[device.id]?.source;
+  const to = name => routeHash(name,device.id);
+  ctx.setTitle(device.name);
+  ctx.content.innerHTML = `<form class="card-form" id="device-form">${inputField('Name','device-name',device.name,'required maxlength="100"')}
+      ${bluetooth?bluetoothFields(device.type||'btkeyboard',device.bdaddr||''):makeFields(device.manufacturer||'',device.model||'',device.type)}
+      <div class="form-actions"><button class="save-button" type="submit" id="device-save">Save device</button><button class="card-button danger" type="button" data-delete-device>Delete device</button></div></form>
+    ${bluetooth?'':`<div class="card-form"><h2>Test</h2><p class="card-status">${escape(deviceTestStatus(device))}</p>${source?`<small>${escape(source)}</small>`:''}<button class="card-button" type="button" data-test-device${device.commands.length?'':' disabled'}>Test a command</button></div>`}
+    <h2 class="section-label">Commands</h2>
+    <div class="list">${bluetooth?actionRow(to('bluetooth-key'),'Plus','Add key command'):actionRow(to('learn'),'Radio','Learn a command')+actionRow(to('find-profile'),'Search','Find profile')+actionRow(to('import-profile'),'Archive','Import profile')}${actionRow(to('device-buttons'),'SlidersHorizontal','Assign buttons')}</div>
+    <div class="command-list">${device.commands.map(c=>`<div class="command-row"><span>${escape(c.name)}</span><button class="row-action" type="button" data-device="${id}" data-command="${escape(c.name)}" aria-label="Send ${escape(c.name)}" title="Send ${escape(c.name)}">${icon('Play')}</button></div>`).join('')}</div>`;
+  bindCommands(ctx.content);
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    return work($('device-save'),'Saving…',async here=>{
+      const text = name => bluetooth ? device[name]||'' : $(name).value;
+      // These fields replace what the hub has, so the revision the form was opened with counts: the hub refuses it after a change elsewhere.
+      const {stale} = await saveChange('devices',{action:'update', deviceId:device.id, name:$('device-name').value, transport:device.transport, manufacturer:text('manufacturer'), model:text('model'),
+        type:bluetooth?$('bt-type').value:$('device-type').value, bdaddr:bluetooth?$('bt-address').value:''},revision);
+      if(here())goSaved(editHash(device),'Device saved',stale);
+    });
+  };
+  ctx.content.onclick = event => {
+    const pairing = event.target.closest('[data-bluetooth]'), remove = event.target.closest('[data-delete-device]');
+    if(pairing)return bluetoothAction(pairing);
+    if(event.target.closest('[data-test-device]'))return go(to('test-device'));
+    if(remove&&!remove.disabled&&confirm('Delete this device from the hub?'))return work(remove,'Deleting…',async here=>{
+      const {stale} = await saveChange('devices',{action:'delete', deviceId:device.id, transport:device.transport});
+      if(here())go('#/manage',stale?`Device deleted, ${NOT_REFRESHED}`:'',{error:stale, replace:true});
+    });
+  };
+}
+const transportSelect = selected => `<label for="transport">Control type</label><select id="transport">${[['ir','Infrared'],['bluetooth','Bluetooth keyboard / supported HID profile'],['roku','Roku (on your network)']].map(([value,label])=>`<option value="${value}"${value===selected?' selected':''}>${label}</option>`).join('')}</select>`;
+function changeTransport(event, current) {
+  const select = event.target.closest('#transport'), value = select?.value;
+  if(!select||value===current)return;
+  select.value = current;   // still right if the setup is kept, or on the way back
+  if(value==='roku')location.hash = '#/roku';else go(value==='bluetooth'?'#/add-bluetooth':'#/add-device','',{replace:true});
+}
+function renderAddBluetooth(ctx) {
+  if(!owner())return placeholder(ctx,OWNER_ONLY_DEVICES);
+  ctx.content.innerHTML = `<form class="card-form" id="device-form">${transportSelect('bluetooth')}${inputField('Name','device-name','','required maxlength="100"')}${bluetoothFields('btkeyboard','')}
+    <div class="form-actions"><button class="save-button" type="submit" id="device-save">Save Bluetooth device</button><button class="card-button" type="button" data-cancel-setup>Cancel</button></div></form>`;
+  ctx.content.onchange = event => changeTransport(event,'bluetooth');
+  ctx.content.onclick = event => {
+    const pairing = event.target.closest('[data-bluetooth]');
+    if(pairing)return bluetoothAction(pairing);
+    if(event.target.closest('[data-cancel-setup]'))cancelSetup();
+  };
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    return work($('device-save'),'Saving…',async here=>{
+      const name = $('device-name').value;
+      const {result, stale} = await saveChange('devices',{action:'create', deviceId:'', name, transport:'bluetooth', manufacturer:'', model:'', type:$('bt-type').value, bdaddr:$('bt-address').value});
+      if(!here())return;
+      state.draft = null;
+      const saved = state.devices.find(d=>d.id===result.deviceId)||state.devices.filter(d=>d.transport==='bluetooth'&&d.name===name).at(-1);
+      goSaved(saved?editHash(saved):'#/manage','Device saved',stale,{replace:true});
+    });
+  };
+}
+// ---- Setup of a new infrared device ----
+// The steps the user sees. Learning replaces choosing commands from a profile, so it has one fewer.
+const SETUP_FLOWS={profile:['Profile','Details','Commands','Review'],learn:['Learn','Details','Review']};
+function setupProgress(name) {
+  const steps=SETUP_FLOWS[state.draft?.flow==='learn'?'learn':'profile'],current=name==='Learn'||name==='Profile'?0:steps.indexOf(name);
+  return `<ol class="setup-progress" aria-label="Device setup">${steps.map((label,i)=>`<li ${i===current?'aria-current="step"':''}>${i+1}. ${label}</li>`).join('')}</ol>`;
+}
+// A draft that holds something worth a "discard?" prompt (opening the add flow alone does not).
+const draftStarted=()=>!!(state.draft&&(state.draft.commands?.length||state.draft.pending||state.draft.manufacturer||state.draft.model||state.draft.nameInput));
+let setupSeen = false;   // a setup was opened since the page loaded, so its steps can be in the Back history
+function startSetup() {setupSeen = true;state.retry = null;profileSearch = {};return {};}
+function discardSetup() {
+  if(draftStarted()&&!confirm(DISCARD_SETUP))return false;
+  state.draft = null;return true;
+}
+function cancelSetup() {if(discardSetup())go('#/manage');}
+// The address changed: Back, a link or the back arrow. Leaving an unsaved setup asks first; declining puts its step back.
+function routeChanged() {
+  if(!state.config)return;
+  if(state.draft&&!inSetup(parseRoute(location.hash))&&!discardSetup()){history.pushState(null,'',setupHash);return;}
+  show();
+}
+// Whether a step of the setup can be drawn. `ready` says if the draft has got this far.
+function setupReady(ctx, ready=()=>true) {
+  if(!owner()){placeholder(ctx,OWNER_ONLY_DEVICES);return false;}
+  if(state.draft&&ready(state.draft))return true;
+  staleStep(ctx,setupSeen);return false;
+}
+const hasDetails = draft => !!(draft.manufacturer&&draft.model);
+function renderAddDevice(ctx) {
+  if(!owner())return placeholder(ctx,OWNER_ONLY_DEVICES);
+  const draft = state.draft ||= startSetup();
+  draft.flow = 'profile';searchAgain = false;
+  ctx.content.innerHTML = `${setupProgress('Profile')}<div class="card-form">${transportSelect('ir')}</div>
+    <p class="edit-hint">Start from a profile or a remote. You will check the device details next.</p>
+    <div class="list">${actionRow('#/find-profile','Search','Find a profile')}${actionRow('#/import-profile','Archive','Import a profile file')}${actionRow('#/add-learn','Radio','Learn from a remote')}
+      ${draft.commands?.length?actionRow(hasDetails(draft)?'#/add-review':'#/add-details','Check','Review selected commands'):''}</div>
+    <div class="form-actions">${CANCEL_SETUP}</div>`;
+  ctx.content.onchange = event => changeTransport(event,'ir');
+  ctx.content.onclick = event => {if(event.target.closest('[data-cancel-setup]'))cancelSetup();};
+}
+let parserLoading = null;
+// The file readers are large and only needed here, so the daily screens do not load them.
+function loadProfileParser() {
+  if(window.harmonyParseProfile)return Promise.resolve();
+  return parserLoading ||= new Promise((resolve,reject)=>{
+    const script = document.createElement('script');script.src = '/profiles.js';script.onload = resolve;
+    script.onerror = () => {script.remove();reject(Error(UNREACHABLE_MESSAGE));};
+    document.head.append(script);
+  }).catch(error=>{parserLoading = null;throw error;});
+}
+const PROFILE_LIMIT = 2*1024*1024;
+// The commands of a chosen profile file: the ones the hub can send, basic controls first.
+async function readProfile({text, path, source}) {
+  if(text.length>PROFILE_LIMIT)throw Error('Profile is too large.');
+  await loadProfileParser();
+  const rows=window.harmonyParseProfile(text,source,path),supported=rows.filter(r=>r.keycode||r.raw);
+  if(!supported.length)throw Error('No supported commands found in this file.');
+  const basics=new Set(defaultLayout(supported).map(b=>b.command));
+  supported.sort((a,b)=>Number(basics.has(b.name))-Number(basics.has(a.name)));
+  return {supported, basics, excluded:rows.length-supported.length,
+    selected:new Set(supported.flatMap((r,i)=>supported.length<=40||basics.has(r.name)?[i]:[]))};
+}
+// A profile (found or imported) is chosen: show the details it implies, then pick its commands.
+// For a saved device that is getting more commands, go straight to them. `from` is the screen it was chosen on.
+async function chooseProfile(device, here, text, path, source, from, meta=null) {
+  const pending = {text, path, source, from}, draft = state.draft;
+  if(device) {
+    const chosen = {...pending, deviceId:device.id, ...await readProfile(pending)};
+    if(here()){state.pick = chosen;go(routeHash('pick-commands',device.id));}
+    return;
+  }
+  // After "Try another profile" the details the user already entered stay; otherwise a new profile fills them in.
+  if(draft.profilePath!==path)Object.assign(draft,draft.detailsLocked?{profilePath:path}:{profilePath:path,nameInput:'',nameHint:meta?'':path.split('/').pop().replace(/\.[^.]+$/,''),
+    manufacturer:meta?.brand||'',model:meta?.model||'',type:meta?.deviceType||profileSearch.type||'',typeKnown:!!meta?.deviceType});
+  draft.flow = 'profile';draft.pending = pending;
+  go('#/add-details');
+}
+const learning = draft => draft.flow==='learn'||!draft.pending;
+function renderAddDetails(ctx) {
+  if(!setupReady(ctx,draft=>draft.pending||draft.commands?.length))return;
+  const draft = state.draft, learn = learning(draft);
+  ctx.content.innerHTML = `${setupProgress('Details')}<form class="card-form" id="details-form">${draft.profilePath&&!learn?`<p class="card-status">${escape(profileTitle(draft.profilePath))}</p>`:''}
+    ${inputField('Name (optional)','device-name',draft.nameInput||'',`maxlength="100" placeholder="${escape(draft.nameHint||'Brand and model')}"`)}${makeFields(draft.manufacturer||'',draft.model||'',draft.type)}
+    ${draft.profilePath&&!learn&&!draft.typeKnown?'<small>This profile does not say what kind of device it is. Check the type.</small>':''}
+    <div class="form-actions"><button class="save-button" type="submit" id="details-next">Continue</button>${CANCEL_SETUP}</div></form>`;
+  const keep = () => {
+    const manufacturer=$('manufacturer').value.trim(),model=$('model').value.trim(),nameInput=$('device-name').value.trim();
+    Object.assign(draft,{nameInput,name:nameInput||`${manufacturer} ${model}`,manufacturer,model,type:$('device-type').value});
+  };
+  ctx.content.oninput = ctx.content.onchange = keep;   // kept as it is typed: Back can leave this screen at any time
+  ctx.content.onclick = event => {if(event.target.closest('[data-cancel-setup]'))cancelSetup();};
+  ctx.content.onsubmit = event => {
+    event.preventDefault();keep();
+    if(learn)return go('#/add-review');
+    return work($('details-next'),'Loading…',async here=>{
+      const {text, path, source, from} = draft.pending, read = await readProfile(draft.pending);
+      if(!here())return;
+      draft.pending = {text, path, source, from, ...read};   // a fresh choice of commands
+      go('#/pick-commands');
+    });
+  };
+}
+function profilePayload(rows) {return rows.map(r=>`${String(r.name).replace(/[|"\r\n\\]/g,' ').slice(0,96).trim()}|${r.raw?'raw|'+r.raw:r.keycode}`).join('\n');}
+function renderPickCommands(ctx) {
+  const saved = ctx.params.length>0, device = saved ? ownDevice(ctx,'ir') : null;
+  if(saved&&!device)return;
+  if(saved&&(!state.pick||state.pick.deviceId!==device.id))return staleStep(ctx,!!state.pick);
+  if(!saved&&!setupReady(ctx,draft=>draft.pending?.supported))return;
+  const draft = state.draft, chosen = saved ? state.pick : draft.pending, {supported, basics, selected, excluded, path} = chosen;
+  ctx.content.innerHTML = `${saved?'':setupProgress('Commands')}<form id="profile-form" class="pick-form">
+      <p class="card-status">${escape(profileTitle(path))}</p><small>${supported.length} available${excluded?`; ${excluded} unsupported, excluded`:''}</small>
+      ${inputField('Filter commands','profile-filter','','type="search"')}
+      <div class="form-actions">${[['basic','Basic controls'],['all','Select all'],['none','Clear']].map(([value,label])=>`<button class="card-button" type="button" data-select="${value}">${label}</button>`).join('')}</div>
+      <div id="profile-commands" class="channel-list">${supported.map((r,i)=>`<label class="channel-row"><input type="checkbox" name="command" value="${i}"${selected.has(i)?' checked':''}><span>${escape(r.name)}</span></label>`).join('')}</div>
+      <div class="pinned"><p id="selection-count" class="card-status" role="status"></p><button class="save-button" type="submit" id="accept-profile">${saved?'Save selected commands':'Review remote'}</button></div></form>`;
+  const update = () => {$('selection-count').textContent = `${selected.size} ${selected.size===1?'command':'commands'} selected`;$('accept-profile').disabled = !selected.size;};
+  update();
+  ctx.content.onchange = event => {
+    const box = event.target.closest('[name=command]');if(!box)return;
+    if(box.checked)selected.add(+box.value);else selected.delete(+box.value);
+    update();
+  };
+  ctx.content.oninput = event => {
+    const filter = event.target.closest('#profile-filter');if(!filter)return;
+    $('profile-commands').querySelectorAll('label').forEach((row,i)=>{row.hidden = !supported[i].name.toLowerCase().includes(filter.value.toLowerCase());});
+  };
+  ctx.content.onclick = event => {
+    const which = event.target.closest('[data-select]')?.dataset.select;if(!which)return;
+    selected.clear();supported.forEach((r,i)=>{if(which==='all'||which==='basic'&&basics.has(r.name))selected.add(i);});
+    $('profile-commands').querySelectorAll('input').forEach(input=>{input.checked = selected.has(+input.value);});update();
+  };
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    const commands = supported.filter((r,i)=>selected.has(i));
+    if(!commands.length)return;
+    if(!saved) {
+      // Coming back from the review keeps the buttons assigned there, less those whose command is gone.
+      const layout = chosen.reviewed ? draft.layout.filter(b=>commands.some(c=>c.name===b.command)) : defaultLayout(commands);
+      chosen.reviewed = true;Object.assign(draft,{commands, source:path, layout});
+      return go('#/add-review');
+    }
+    return work($('accept-profile'),'Saving…',async here=>{
+      const {stale} = await saveChange('commands/import',{deviceId:device.id, payload:profilePayload(commands)});
+      state.pick = {};
+      if(here())goSaved(editHash(device),'Commands saved locally',stale,{replace:true});
+    });
+  };
+}
+// Find and Import work for a new device (its setup) and for a saved one. Undefined: neither, and the screen says why.
+function profileTarget(ctx) {
+  if(ctx.params.length)return ownDevice(ctx,'ir')||undefined;
+  return setupReady(ctx) ? null : undefined;
+}
+function renderImportProfile(ctx) {
+  const device = profileTarget(ctx);if(device===undefined)return;
+  ctx.content.innerHTML = `${device?'':setupProgress('Profile')}<div class="card-form"><label for="profile-file">Profile file (up to 2 MB)</label><input id="profile-file" type="file" accept=".json,.ir,.csv,.conf,.xml,.txt,.girr"><small>Flipper IR, Pronto, LIRC, GIRR, CSV or JSON</small></div>`;
+  ctx.content.onchange = async event => {
+    const file = event.target.closest('#profile-file')?.files[0], here = onThisScreen();if(!file)return;
+    try {
+      if(file.size>PROFILE_LIMIT)throw Error('Profile exceeds the 2 MB import limit.');
+      const text = await file.text();
+      if(here())await chooseProfile(device,here,text,file.name,'custom','import-profile');
+    } catch(error) {if(here())notice(error.message,true);}
+  };
+}
+// The search below, up to renderFindProfile, is the same code as in app.js (test_go_shell.mjs fails if they drift).
+const profileNorm=value=>String(value).toLowerCase().replace(/[^a-z0-9]/g,'');
+function profileTitle(path) {return path.split('/').pop().replace(/\.(ir|csv|json|lircd?|conf|girr)$/i,'').replace(/_/g,' ');}
+// The community index (Flipper-IRDB) is a git tree. Hand-curated profiles are Category/Brand/Model.ir (a few have
+// an extra level). _Converted_/Format/Letter/Brand[/Kind]/File.ir holds ~7,000 converted ones with no category;
+// the CSV ones name a kind of device in the folder before the file.
+const PROFILE_TYPES=['Television','Audio','Media Player','Other'];
+const TYPE_BY_CATEGORY={TVs:'Television',Projectors:'Television',Monitors:'Television',Touchscreen_Displays:'Television',Digital_Signs:'Television',
+  Audio_and_Video_Receivers:'Audio',SoundBars:'Audio',Speakers:'Audio',CD_Players:'Audio',MiniDisc:'Audio',Car_Multimedia:'Audio',
+  'Blu-Ray':'Media Player',DVD_Players:'Media Player',Streaming_Devices:'Media Player',Cable_Boxes:'Media Player',VCR:'Media Player',Laserdisc:'Media Player',Consoles:'Media Player',TV_Tuner:'Media Player','DVB-T':'Media Player'};
+const KIND_WORDS=[['Media Player',['dvd','vcr','bluray','blu','cable','catv','satellite','sat','stb','dvr','tivo','player','streaming','console','settop']],
+  ['Television',['tv','tvs','hdtv','television','projector','monitor','display']],['Audio',['audio','receiver','amplifier','amp','stereo','tuner','cd','speaker','soundbar']]];
+// What a device-kind word in a folder or file name says it is ('' when it says nothing).
+const typeOfWords = text => {const words=text.toLowerCase().split(/[^a-z0-9]+/);return KIND_WORDS.find(([,list])=>list.some(w=>words.includes(w)||words.includes(w+'s')))?.[0]||'';};
+// A repository the user added is read by folder depth: 'brand' is Brand/Model.ext, 'category' is Category/Brand/Model.ext
+// (paths are counted from the source's folder). Anything shallower has no brand, and the path is shown instead.
+function genericProfileMeta(path,layout) {
+  const folders=path.split('/').slice(0,-1),category=layout==='category'?folders[0]||'':'',brand=((layout==='category'?folders[1]:folders[0])||'').replace(/_/g,' ');
+  const title=profileTitle(path),bn=profileNorm(brand);
+  let model=title;
+  if(bn&&profileNorm(title).startsWith(bn)){let seen='',n=0;while(n<title.length&&seen.length<bn.length){seen+=profileNorm(title[n]);n++;}model=title.slice(n).replace(/^[\s_:-]+/,'')||title;}
+  if(bn&&profileNorm(model)===bn)model='';
+  return {brand,model,deviceType:TYPE_BY_CATEGORY[category]||typeOfWords(category)||typeOfWords(`${folders.join(' ')} ${title}`),curated:true};
+}
+function profileMeta(path,layout='flipper') {
+  if(layout!=='flipper')return genericProfileMeta(path,layout);
+  const p=path.split('/'),converted=p[0]==='_Converted_';
+  let brand='',kind='';
+  if(converted){brand=p[3]||'';kind=p.length>5?p[4]:'';}
+  else if(p[0]==='Car_Multimedia'&&p.length>3)brand=p[2];
+  else if(p.length>2)brand=p[1];
+  brand=brand.replace(/_/g,' ');
+  const title=profileTitle(path),bn=profileNorm(brand);
+  let model=title;
+  if(bn&&profileNorm(title).startsWith(bn)){let seen='',n=0;while(n<title.length&&seen.length<bn.length){seen+=profileNorm(title[n]);n++;}model=title.slice(n).replace(/^[\s_:-]+/,'')||title;}
+  if(kind&&!/^unknown/i.test(kind))model=`${kind.replace(/_/g,' ')} ${model}`;
+  if(bn&&profileNorm(model)===bn)model='';   // the brand's generic profile has no model of its own
+  // A converted profile has no category. Its device-kind folder (CSV ones) or else its file name may say what it is.
+  const deviceType=converted?(typeOfWords(kind)||typeOfWords(title)):TYPE_BY_CATEGORY[p[0]]||'Other';
+  return {brand,model,deviceType,curated:!converted};
+}
+// ---- Search sources: the built-in Flipper-IRDB plus up to MAX_CUSTOM_SOURCES repositories the user adds ----
+const MAX_CUSTOM_SOURCES=5;
+const SOURCE_LAYOUTS=[['brand','Brand/Model'],['category','Category/Brand/Model'],['flipper','Flipper-IRDB style']];
+const BUILTIN_SOURCE={id:'builtin',name:'Flipper-IRDB',repo:'Lucaslhm/Flipper-IRDB',branch:'main',folder:'',layout:'flipper',builtin:true};
+// Only formats the page can already read. Other files in a repository are ignored, as are the usual tooling files.
+const PROFILE_FILE=/\.(ir|csv|json|lircd?|conf|girr)$/i;
+const NOT_PROFILES=/(^|\/)(\.[^/]*|package(-lock)?\.json|tsconfig[^/]*\.json|composer\.json|manifest\.json|renovate\.json|node_modules)(\/|$)/i;
+function parseSourceSpec(input) {
+  const repo=String(input.repo||'').trim().replace(/^https?:\/\/(www\.)?github\.com\//i,'').replace(/\/+$/,'').replace(/\.git$/i,'');
+  const m=/^([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/.exec(repo);
+  if(!m||m[2]==='.'||m[2]==='..')return {ok:false,error:'Enter the repository as owner/name, for example Lucaslhm/Flipper-IRDB.'};
+  const branch=String(input.branch||'').trim();
+  if(branch&&(!/^[A-Za-z0-9._/-]{1,100}$/.test(branch)||branch.includes('..')||branch.startsWith('/')||branch.endsWith('/')))return {ok:false,error:'That branch name is not valid. Leave it empty to use the default branch.'};
+  const folder=String(input.folder||'').trim().replace(/^\/+|\/+$/g,'');
+  if(folder&&(!/^[A-Za-z0-9 ._()+&,'-]+(\/[A-Za-z0-9 ._()+&,'-]+)*$/.test(folder)||folder.split('/').some(part=>part==='.'||part==='..')))return {ok:false,error:'That folder is not valid. Use a path such as Remotes/TVs, or leave it empty.'};
+  const layout=SOURCE_LAYOUTS.some(([key])=>key===input.layout)?input.layout:'brand';
+  return {ok:true,source:{id:`${m[1]}/${m[2]}|${branch}|${folder}`.toLowerCase(),name:`${m[1]}/${m[2]}${folder?` / ${folder}`:''}`,repo:`${m[1]}/${m[2]}`,branch,folder,layout}};
+}
+// The profile files of one source out of its git tree. Each entry remembers where it came from, so it can be fetched,
+// labelled and read by that source's rule. `key` is what "already tried" remembers: unchanged for the built-in source.
+function profileEntries(source,tree) {
+  const prefix=source.folder?source.folder+'/':'';
+  const wanted=source.builtin?(path=>/\.ir$/.test(path)):(path=>PROFILE_FILE.test(path)&&!NOT_PROFILES.test(path));
+  return tree.filter(f=>f.type==='blob'&&f.path.startsWith(prefix)&&wanted(f.path.slice(prefix.length))).map(f=>({type:'blob',path:f.path,rel:f.path.slice(prefix.length),
+    source:source.id,sourceName:source.name,repo:source.repo,branch:source.branch,layout:source.layout,key:source.builtin?f.path:`${source.repo}/${f.path}`}));
+}
+const isProfileEntry=f=>f.type==='blob'&&(f.layout?true:f.path.endsWith('.ir'));
+const entryMeta=f=>profileMeta(f.rel??f.path,f.layout||'flipper');
+const profileFileName=f=>(f.rel??f.path).split('/').pop().replace(PROFILE_FILE,'');
+// The same profile in two sources (same brand, model and file name) is listed once, from the source that comes first.
+function mergeProfiles(lists) {
+  if(lists.length<2)return lists[0]||[];
+  const seen=new Set(),out=[];
+  for(const list of lists)for(const f of list){
+    const {brand,model}=entryMeta(f),key=[brand,model,profileFileName(f)].map(profileNorm).join('|');
+    if(seen.has(key))continue;seen.add(key);out.push(f);
+  }
+  return out;
+}
+const rawUrl=f=>`https://raw.githubusercontent.com/${f.repo||BUILTIN_SOURCE.repo}/${encodeURIComponent(f.branch||BUILTIN_SOURCE.branch)}/${f.path.split('/').map(encodeURIComponent).join('/')}`;
+// How the parser should read a file that a search found, from its name (the page detects the rest from the text).
+const profileHint=path=>/\.ir$/i.test(path)?'flipper':/\.csv$/i.test(path)?'irdb':/\.(lircd?|conf)$/i.test(path)?'lirc':/\.json$/i.test(path)?'smartir':'';
+function findProfiles(tree,{type='',brand='',model=''}) {
+  const b=profileNorm(brand),m=profileNorm(model),tokens=model.split(/\s+/).map(profileNorm).filter(Boolean);
+  if(!type&&!b&&!tokens.length)return [];
+  return tree.filter(isProfileEntry).map(f=>({...f,...entryMeta(f)}))
+    // A chosen type keeps profiles of that type, and also those that do not say (listed after the ones that do).
+    .filter(f=>(!type||f.deviceType===type||!f.deviceType)&&(!b||profileNorm(f.brand).includes(b))&&tokens.every(t=>profileNorm(f.path).includes(t)))
+    .map(f=>({...f,brandExact:!!b&&profileNorm(f.brand)===b,exact:!!m&&profileNorm(f.model)===m,typed:!type||f.deviceType===type}))
+    .sort((a,c)=>Number(c.typed)-Number(a.typed)||Number(c.brandExact)-Number(a.brandExact)||Number(c.exact)-Number(a.exact)||Number(c.curated)-Number(a.curated)||a.path.localeCompare(c.path));
+}
+// The model isn't in the index, but the brand often is: rank that brand's profiles by how likely they are to
+// match, so a near miss is still a short list. This is a guess from the names, which is why the user tests.
+function similarProfiles(tree,filters) {
+  const m=profileNorm(filters.model),b=profileNorm(filters.brand),generation=(filters.model.match(/[-_ ]?([a-z])\d*$/i)||[])[1]?.toLowerCase();
+  const prefix=(a,c)=>{let n=0;while(n<a.length&&a[n]===c[n])n++;return n;};
+  const files=findProfiles(tree,{type:filters.type,brand:filters.brand}).map(f=>{
+    const name=profileNorm(f.model),generic=!name||name===b||/generic|universal/i.test(f.model);
+    const sameGeneration=!!generation&&new RegExp(`[-_ ]${generation}\\d*$`,'i').test(f.model);
+    return {...f,generic,sameGeneration,score:(generic?6:0)+(sameGeneration?4:0)+prefix(m,name)+(f.curated?1:0)};
+  });
+  return files.sort((a,c)=>c.score-a.score||a.path.localeCompare(c.path));
+}
+const profileLabel=f=>`${`${f.brand} ${f.model||'generic profile'}`.trim()}${f.deviceType?` (${f.deviceType})`:''}`;
+let profileIndex,profileIndexKey='',profileProblems=[],profileSearch={};
+const sourceEntries=new Map();   // each source's profile files, kept for this visit (the browser's own cache answers repeats cheaply)
+// The list lives on this phone: the built-in source can be turned off, and up to MAX_CUSTOM_SOURCES others added.
+function profileSources() {
+  let saved={};try{saved=JSON.parse(readLocal('harmony-sources','{}'))||{};}catch{}
+  const custom=(Array.isArray(saved.custom)?saved.custom:[]).map(c=>({parsed:parseSourceSpec(c||{}),enabled:c?.enabled!==false}))
+    .filter(c=>c.parsed.ok).map(c=>({...c.parsed.source,enabled:c.enabled})).slice(0,MAX_CUSTOM_SOURCES);
+  return [{...BUILTIN_SOURCE,enabled:saved.builtinOff!==true},...custom];
+}
+function saveProfileSources(list) {
+  writeLocal('harmony-sources',JSON.stringify({builtinOff:list.find(x=>x.builtin)?.enabled===false,
+    custom:list.filter(x=>!x.builtin).map(x=>({repo:x.repo,branch:x.branch,folder:x.folder,layout:x.layout,enabled:x.enabled}))}));
+}
+async function githubJson(path,missing) {
+  let response;
+  try {response=await fetch('https://api.github.com/'+path,{signal:AbortSignal.timeout(15000)});}
+  catch {throw Error('GitHub could not be reached. Check the connection and try again.');}
+  if(response.status===404)throw Error(missing);
+  if(response.status===403||response.status===429)throw Error('GitHub is limiting requests from this connection. Try again in a while.');
+  if(!response.ok)throw Error(`GitHub answered with an error (${response.status}).`);
+  return response.json();
+}
+// Reads one source's file list. Fills in the default branch of a repository added without one.
+async function fetchSource(source) {
+  if(!source.branch)source={...source,branch:(await githubJson(`repos/${source.repo}`,'That repository was not found, or it is private. Only public repositories can be used.')).default_branch};
+  const index=await githubJson(`repos/${source.repo}/git/trees/${encodeURIComponent(source.branch)}?recursive=1`,source.builtin?'Community search is unavailable. Go back to import a profile file.':'That branch was not found in the repository.');
+  if(index.truncated)throw Error(source.builtin?'Community index is incomplete. Import a profile file instead.':'That repository is too large to read completely, so it cannot be used as a source.');
+  return {source,entries:profileEntries(source,index.tree||[])};
+}
+async function sourceFiles(source) {
+  if(sourceEntries.has(source.id))return sourceEntries.get(source.id);
+  const {entries}=await fetchSource(source);
+  sourceEntries.set(source.id,entries);return entries;
+}
+// Every turned-on source, merged. A source that cannot be read is listed in profileProblems and the others still work.
+async function loadProfileIndex() {
+  const sources=profileSources().filter(x=>x.enabled),key=sources.map(x=>x.id).join('\n');
+  if(profileIndex&&profileIndexKey===key)return profileIndex;
+  if(!sources.length)throw Error('Every search source is turned off. Turn one on under Search sources, or import a profile file.');
+  const lists=[],problems=[];
+  for(const source of sources){try{lists.push(await sourceFiles(source));}catch(error){problems.push({name:source.name,message:error.message});}}
+  if(!lists.length)throw Error(sources.length===1?problems[0].message:`No search source could be read. ${problems.map(x=>`${x.name}: ${x.message}`).join(' ')}`);
+  profileProblems=problems;profileIndexKey=key;
+  return profileIndex=mergeProfiles(lists);
+}
+let searchFor = '';        // the saved device the search fields were filled in from
+let searchAgain = false;   // coming back from a later step shows the same results again
+function renderFindProfile(ctx) {
+  const device = profileTarget(ctx);if(device===undefined)return;
+  // Changing an existing device's commands starts from that device; a new one starts from what was last searched.
+  if(device&&searchFor!==device.id){searchFor = device.id;searchAgain = false;profileSearch = {type:device.type||'',brand:device.manufacturer||'',model:device.model||''};}
+  const filters = profileSearch, here = onThisScreen();
+  ctx.content.innerHTML = `${device?'':setupProgress('Profile')}<form class="card-form" id="search-form"><label for="profile-type">Device type</label><select id="profile-type"><option value="">Any type</option>${PROFILE_TYPES.map(t=>`<option${t===filters.type?' selected':''}>${t}</option>`).join('')}</select>
+      <div class="suggest">${inputField('Brand','profile-brand',filters.brand||'','type="search"')}<div id="brand-suggestions" class="suggestions" role="listbox" aria-label="Matching brands" hidden></div></div>
+      ${inputField('Model or keywords','profile-model',filters.model||'','type="search"')}
+      <small>Fill in any of these. Many community profiles do not say what type of device they are. With a type chosen, those are listed after the ones that match.</small>
+      <button class="save-button" type="submit" id="search-go">Search</button></form>
+    <div id="profile-results" class="list"></div>
+    <details id="sources" class="card-form"><summary>Search sources</summary><div id="sources-body"></div></details>`;
+  const results = $('profile-results');results.innerHTML = '';
+  // Brand suggestions come from the index; fetching it early is a convenience, and a failure shows up on Search.
+  let brands = [], files = [], limit = 20, closest = false, tried = new Set();
+  const suggest = () => {
+    const box = $('brand-suggestions'), typed=profileNorm($('profile-brand').value),matches=!typed?[]:[...brands.filter(b=>profileNorm(b).startsWith(typed)),...brands.filter(b=>!profileNorm(b).startsWith(typed)&&profileNorm(b).includes(typed))].filter(b=>profileNorm(b)!==typed).slice(0,8);
+    box.innerHTML = matches.map(b=>`<button type="button" role="option" data-brand="${escape(b)}">${escape(b)}</button>`).join('');box.hidden = !matches.length;
+  };
+  const loadBrands = () => loadProfileIndex().then(tree=>{
+    const seen = new Map();
+    for(const f of tree)if(isProfileEntry(f)){const {brand}=entryMeta(f);if(brand&&!seen.has(profileNorm(brand)))seen.set(profileNorm(brand),brand);}
+    brands = [...seen.values()].sort((a,b)=>a.localeCompare(b));
+    if(here()&&document.activeElement===$('profile-brand'))suggest();
+  }).catch(()=>{brands = [];});
+  // The sources this search reads: turn them on or off, add a repository, remove one. The list is kept on this phone.
+  const drawSources = () => {
+    const list = profileSources(), open = list.length-1<MAX_CUSTOM_SOURCES;
+    $('sources-body').innerHTML = `<small>Profiles are fetched live from public GitHub repositories and belong to their owners. The hub keeps none of this.</small>
+      ${list.map((x,i)=>`<div class="source-row"><label class="check-row"><input type="checkbox" data-source-on="${i}"${x.enabled?' checked':''}><span class="row-text"><strong>${escape(x.name)}</strong><small>${x.builtin?'Built in':escape(SOURCE_LAYOUTS.find(l=>l[0]===x.layout)[1]+(x.branch?' · branch '+x.branch:''))}</small></span></label>${x.builtin?'':`<button class="row-button" type="button" data-source-remove="${i}" aria-label="Remove ${escape(x.name)}">Remove</button>`}</div>`).join('')}
+      ${open?`<form id="source-form" class="source-form"><h2>Add a source</h2>${inputField('Repository','source-repo','','placeholder="owner/name" autocapitalize="none" spellcheck="false" required')}${inputField('Branch (optional)','source-branch','','autocapitalize="none" spellcheck="false"')}${inputField('Folder (optional)','source-folder','','autocapitalize="none" spellcheck="false"')}<label for="source-layout">How the folders are arranged</label><select id="source-layout">${SOURCE_LAYOUTS.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select><small>Brand and model are read from the folder names. Only files this page can read are listed (.ir, .csv, .json, .lircd, .conf, .girr).</small><button class="save-button" type="submit" id="source-add">Add source</button></form>`
+        :`<small>You can have ${MAX_CUSTOM_SOURCES} sources of your own. Remove one to add another.</small>`}`;
+  };
+  const sourcesChanged = () => {profileIndex = null;results.innerHTML = '';drawSources();return loadBrands();};
+  const addSource = () => {
+    const parsed = parseSourceSpec({repo:$('source-repo').value, branch:$('source-branch').value, folder:$('source-folder').value, layout:$('source-layout').value});
+    if(!parsed.ok)return notice(parsed.error,true);
+    const list = profileSources();
+    if(list.some(x=>x.id===parsed.source.id))return notice('That source is already in the list.',true);
+    if(list.length-1>=MAX_CUSTOM_SOURCES)return notice(`You can have ${MAX_CUSTOM_SOURCES} sources of your own.`,true);
+    return work($('source-add'),'Checking…',async()=>{
+      const {entries} = await fetchSource(parsed.source);
+      if(!here())return;
+      if(!entries.length)throw Error(`No profile files were found${parsed.source.folder?' in that folder':' in that repository'}. Check the folder, or the branch.`);
+      sourceEntries.set(parsed.source.id,entries);
+      list.push({...parsed.source,enabled:true});saveProfileSources(list);
+      notice(`Added ${parsed.source.name}: ${entries.length} profile ${entries.length===1?'file':'files'}.`);sourcesChanged();
+    });
+  };
+  const wasTried = f => tried.has(f.key||f.path);
+  const drawResults = () => {
+    const several = profileSources().filter(x=>x.enabled).length>1;
+    const why = f => wasTried(f)?'Already tried: no response':closest?(f.generic?'Generic profile for this brand':f.sameGeneration?'Same generation as '+profileSearch.model:'Other model from this brand'):f.exact?'Model name matches':'Other model / generic profile';
+    const summary = closest?`No profile for ${profileSearch.model}. These are the closest ${profileSearch.brand||''} profiles, best guess first. Try one and test it.`:files.length?`${files.length} ${files.length===1?'profile':'profiles'}. Compatibility needs a device test.`:profileSearch.model&&!profileSearch.brand&&!profileSearch.type?'No matching profile. Add the brand to see that brand’s profiles.':'No matching profile.';
+    results.innerHTML = `${profileProblems.map(x=>`<p class="source-problem">${escape(x.name)}: ${escape(x.message)}</p>`).join('')}<p class="edit-hint">${escape(summary)}</p>
+      ${files.slice(0,limit).map((f,i)=>`<div class="row"><div class="row-main"><span class="row-text"><strong>${escape(profileLabel(f))}</strong><small>${escape(why(f))}</small><small>${escape((several&&f.sourceName?f.sourceName+': ':'')+(f.rel??f.path).split('/').slice(0,-1).join(' / ').replace(/_/g,' '))}</small></span></div><button class="row-button" type="button" data-profile="${i}" aria-label="Choose ${escape(profileLabel(f))}">Choose</button></div>`).join('')}
+      ${files.length>limit?`<button class="card-button" type="button" data-more-profiles>Show more (${files.length-limit} remaining)</button>`:''}`;
+  };
+  const search = () => work($('search-go'),'Searching…',async()=>{
+    results.innerHTML = '';
+    const tree = await loadProfileIndex();
+    if(!here())return;
+    $('brand-suggestions').hidden = true;searchAgain = true;
+    files = findProfiles(tree,profileSearch);closest = false;
+    // A model that is not in the index: show what the brand (and type) does have, closest first.
+    if(!files.length&&profileSearch.model&&(profileSearch.brand||profileSearch.type)){files = similarProfiles(tree,profileSearch);closest = files.length>0;}
+    // Profiles already tried on this device that did not respond go to the end, marked.
+    tried = new Set(state.retry?.tried||[]);
+    files = [...files.filter(f=>!wasTried(f)),...files.filter(wasTried)];
+    limit = 20;drawResults();
+  });
+  const choose = button => work(button,'Loading…',async()=>{
+    const file = files[+button.dataset.profile], path = file.key||file.path;
+    const response = await fetch(rawUrl(file),{signal:AbortSignal.timeout(15000)});
+    if(!response.ok)throw Error('Profile download failed. Choose another profile or import a file.');
+    const text = await response.text();
+    // A stand-in for a model that isn't indexed: the details are the user's device, not the profile's.
+    if(here())await chooseProfile(device,here,text,path,profileHint(file.path)||'flipper','find-profile',closest?{...file,model:profileSearch.model}:file);
+  });
+  ctx.content.oninput = event => {if(event.target.closest('#profile-brand'))suggest();};
+  ctx.content.onchange = event => {
+    const box = event.target.closest('[data-source-on]');if(!box)return;
+    const list = profileSources();list[+box.dataset.sourceOn].enabled = box.checked;saveProfileSources(list);sourcesChanged();
+  };
+  ctx.content.onclick = event => {
+    const brand = event.target.closest('[data-brand]'), profile = event.target.closest('[data-profile]'), remove = event.target.closest('[data-source-remove]');
+    if(brand){$('profile-brand').value = brand.dataset.brand;$('brand-suggestions').hidden = true;$('profile-model').focus();}
+    else if(profile)return choose(profile);
+    else if(event.target.closest('[data-more-profiles]')){limit += 20;drawResults();}
+    else if(remove) {
+      const list = profileSources(), [gone] = list.splice(+remove.dataset.sourceRemove,1);
+      sourceEntries.delete(gone.id);saveProfileSources(list);sourcesChanged();
+    }
+  };
+  ctx.content.onsubmit = event => {
+    event.preventDefault();notice('');
+    if(event.target.id==='source-form')return addSource();
+    profileSearch = {type:$('profile-type').value, brand:$('profile-brand').value.trim(), model:$('profile-model').value.trim()};
+    if(!profileSearch.type&&!profileSearch.brand&&!profileSearch.model)return notice('Enter a brand, a model or a device type.',true);
+    return search();
+  };
+  drawSources();loadBrands();
+  if(searchAgain&&profileIndex&&(filters.type||filters.brand||filters.model))return search();
+}
+function renderAddLearn(ctx) {
+  if(!setupReady(ctx))return;
+  const draft = state.draft;
+  draft.flow = 'learn';
+  ctx.content.innerHTML = `${setupProgress('Learn')}<form class="card-form" id="draft-learn-form">${inputField('Command name','draft-command','','required maxlength="96"')}
+      <small>Point the original remote at the hub, tap Capture signal, then press the button once.</small><button class="save-button" type="submit" id="draft-capture">Capture signal</button></form>
+    <div class="card-form"><h2>Learned commands</h2><p id="learned-commands" class="card-status"></p><button class="save-button" type="button" id="review-learned" data-review-learned>Continue</button></div>`;
+  const draw = () => {$('learned-commands').textContent = (draft.commands||[]).map(c=>c.name).join(', ')||'None yet.';$('review-learned').disabled = !draft.commands?.length;};
+  draw();
+  ctx.content.onclick = event => {if(event.target.closest('[data-review-learned]')&&draft.commands?.length)go('#/add-details');};
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    const name = $('draft-command').value.trim();
+    if(draft.commands?.some(c=>c.name===name))return notice('That command name is already in this profile.',true);
+    notice('');
+    return work($('draft-capture'),'Listening…',async here=>{
+      const result = await api('commands/learn',{});
+      if(!here())return;
+      if(!result.raw)throw Error('No replayable signal captured. Try again.');
+      draft.commands||=[];draft.commands.push({name,raw:result.raw});draft.source=draft.source&&draft.source!=='Learned from remote'?'Imported profile and learned commands':'Learned from remote';draft.layout=defaultLayout(draft.commands);
+      draw();notice('Command captured.');
+    });
+  };
+}
+const CREATE_LIMIT_BYTES = 500000;
+function renderAddReview(ctx) {
+  if(!setupReady(ctx,draft=>draft.commands?.length&&hasDetails(draft)))return;
+  const draft = state.draft, assigned = new Set(draft.layout.map(b=>b.slot));
+  const row = ([slot,label,image]) => `<label class="review-control" for="review-${slot}"><span>${icon(image)}${label}</span><select id="review-${slot}" data-review="${slot}"><option value="">Not on remote</option>${draft.commands.map(c=>`<option value="${escape(c.name)}"${draft.layout.some(b=>b.slot===slot&&b.command===c.name)?' selected':''}>${escape(c.name)}</option>`).join('')}</select></label>`;
+  ctx.setTitle(`Review ${draft.name}`);
+  ctx.content.innerHTML = `${setupProgress('Review')}<form id="setup-review" class="pick-form"><p class="card-status">${draft.commands.length} ${draft.commands.length===1?'command':'commands'} - not tested</p><small>${escape(profileTitle(draft.source||''))}</small>
+      <div class="card-form">${CONTROLS.filter(c=>assigned.has(c[0])).map(row).join('')}<details><summary>More remote buttons</summary>${CONTROLS.filter(c=>!assigned.has(c[0])).map(row).join('')}</details></div>
+      <div class="pinned"><div class="form-actions"><button class="save-button" type="submit" id="save-test" value="test">Save and test</button><button class="card-button" type="submit" id="save-later" value="later">Save without testing</button></div></div></form>`;
+  const lock = locked => {for(const id of ['save-test','save-later'])$(id).disabled = locked;};
+  lock(!!draft.saving);
+  ctx.content.onchange = event => {
+    const input = event.target.closest('[data-review]');if(!input)return;
+    draft.layout = draft.layout.filter(b=>b.slot!==input.dataset.review);
+    if(input.value)draft.layout.push({slot:input.dataset.review,label:CONTROLS.find(c=>c[0]===input.dataset.review)[1],command:input.value});
+  };
+  ctx.content.onsubmit = async event => {
+    event.preventDefault();
+    // Lock both save buttons, on the draft so that going back and forth does not unlock them: a second tap must not create a second device.
+    if(draft.saving)return;
+    const test = event.submitter?.value==='test';
+    draft.saving = true;lock(true);notice('Saving device…');
+    try {
+      const payload = {action:'create-profile',transport:'ir',name:draft.name,manufacturer:draft.manufacturer,model:draft.model,type:draft.type,payload:profilePayload(draft.commands),layout:draft.layout,source:draft.source||''};
+      if(new TextEncoder().encode(JSON.stringify(payload)).length>CREATE_LIMIT_BYTES)throw Error('Selected commands exceed the hub request limit. Choose fewer commands.');
+      const {result, stale} = await saveChange('devices',payload);
+      // Someone who has left the setup by now is told, but not taken anywhere.
+      const open = state.draft===draft&&inSetup(parseRoute(location.hash));
+      if(state.draft===draft)state.draft = null;
+      if(stale)return open ? goSaved('#/manage','Device saved',true,{replace:true}) : notice(`Device saved, ${NOT_REFRESHED}`,true);
+      if(!open)return notice('Device saved. No commands were sent.');
+      // If the test finds no response, "Try another profile" needs the details entered and the profiles already tried.
+      state.retry = draft.flow==='profile'?{deviceId:result.deviceId,tried:[...(state.retry?.tried||[]),draft.profilePath].filter(Boolean),
+        details:{nameInput:draft.nameInput||'',name:draft.name,manufacturer:draft.manufacturer,model:draft.model,type:draft.type,typeKnown:draft.typeKnown}}:null;
+      if(test)go(routeHash('test-device',result.deviceId),'',{replace:true});
+      else go(routeHash('device',result.deviceId),'Device saved. No commands were sent.',{replace:true});
+    } catch(error) {
+      delete draft.saving;
+      if(state.draft===draft){notice(error.message,true);if(parseRoute(location.hash).name==='add-review')lock(false);}
+    }
+  };
+}
+// ---- Testing ----
+function renderTestDevice(ctx) {
+  const device = ownDevice(ctx,'ir');if(!device)return;
+  const preferred = matchCommand(device.commands,['volumedown','voldown','voldn']);
+  ctx.setTitle(`Test ${device.name}`);
+  ctx.content.innerHTML = `<div class="card-form"><p class="card-status">${escape(deviceTestStatus(device))}</p><label for="test-command">Command</label><select id="test-command"><option value="">Choose a command</option>${device.commands.map(c=>`<option${c.name===preferred?.name?' selected':''}>${escape(c.name)}</option>`).join('')}</select>
+      <button class="save-button" type="button" id="send-test" data-send-test>Send once</button>
+      <div id="test-response" hidden><p class="card-status">Did the device respond?</p><div class="form-actions"><button class="card-button" type="button" data-answer="responded">Yes</button><button class="card-button" type="button" data-answer="no-response">No</button></div></div></div>
+    <div class="list">${actionRow(routeHash('device',device.id),'Radio','Open remote')}${actionRow(editHash(device),'SlidersHorizontal','Back to device')}</div>`;
+  const select = $('test-command'), response = $('test-response');let sent = '';
+  select.value = preferred?.name||'';select.disabled = false;
+  $('send-test').disabled = !select.value;
+  ctx.content.onchange = event => {if(event.target.closest('#test-command')){sent = '';response.hidden = true;$('send-test').disabled = !select.value;}};
+  ctx.content.onclick = event => {
+    const answer = event.target.closest('[data-answer]');
+    if(event.target.closest('[data-send-test]'))return work($('send-test'),'Sending…',async here=>{
+      response.hidden = true;sent = '';notice('');
+      const command = select.value;select.disabled = true;
+      try {
+        const op = await api('commands/send',{deviceId:device.id,command,transport:'ir',mode:'tap'}), result = await operation(op.id);
+        if(!here())return;
+        if(result.state!=='completed')throw Error('Command was cancelled.');
+        sent = command;response.hidden = false;notice('Sent to the hub.');
+      } finally {select.disabled = false;}
+    });
+    if(answer)return work(answer,'Saving…',async here=>{
+      if(!sent)return;
+      const command = sent, status = answer.dataset.answer;sent = '';
+      try {
+        await saveConfiguration(config=>{config.deviceSetup||={};config.deviceSetup[device.id]={...config.deviceSetup[device.id],status,testedCommand:command};});
+      } catch(error) {sent = command;throw error;}
+      if(status==='responded')state.retry = null;
+      if(!here())return;
+      if(status==='no-response'&&retryAvailable(device))return go(routeHash('test-failed',device.id),'',{replace:true});
+      go(editHash(device),status==='responded'?`${command} confirmed. Other commands are not yet tested.`:NO_RESPONSE,{replace:true});
+    });
+  };
+}
+const NO_RESPONSE = 'No response recorded. Check the profile and try again.';
+// A device just made in the setup can be swapped for another profile, but only while nothing uses it.
+function deviceInUse(id) {
+  return (state.config.activities||[]).some(a=>[...(a.steps||[]),...(a.exitSteps||[])].some(step=>step.deviceId===id)
+    ||[...(a.screen?.cells||[]),...(a.screen?.pinned||[])].some(cell=>cell.deviceId===id));
+}
+const retryAvailable = device => state.retry?.deviceId===device.id&&!deviceInUse(device.id);
+function renderTestFailed(ctx) {
+  const device = ownDevice(ctx,'ir');if(!device)return;
+  ctx.setTitle(`No response from ${device.name}`);
+  ctx.content.innerHTML = `<div class="card-form"><p>The profile may not match this device. Try another one: this device is removed, and the details you entered are kept.</p>
+    <div class="form-actions"><button class="save-button" type="button" id="try-another" data-try-another>Try another profile</button><button class="card-button" type="button" data-keep-device>Keep this device</button></div></div>`;
+  ctx.content.onclick = event => {
+    if(event.target.closest('[data-try-another]'))return work($('try-another'),'Removing…',here=>tryAnotherProfile(device,here));
+    if(event.target.closest('[data-keep-device]'))go(editHash(device),NO_RESPONSE,{replace:true});
+  };
+}
+async function tryAnotherProfile(device, here) {
+  const retry = state.retry;
+  if(!retry||retry.deviceId!==device.id)throw Error('This device was not just created, so it cannot be swapped here.');
+  state.config = await api('configuration');   // an activity made elsewhere can use it by now
+  if(deviceInUse(device.id))throw Error('An activity uses this device. Remove it there first, or keep it.');
+  await saveChange('devices',{action:'delete',deviceId:device.id,transport:device.transport||'ir'},state.config.revision);
+  state.retry = {...retry,deviceId:null};
+  if(!here())return;
+  setupSeen = searchAgain = true;state.draft = {flow:'profile',...retry.details,detailsLocked:true};
+  go('#/find-profile','Removed. Choose another profile; your details are kept.',{replace:true});
+}
+// ---- Commands of a saved device ----
+function renderLearn(ctx) {
+  const device = ownDevice(ctx,'ir');if(!device)return;
+  ctx.content.innerHTML = `<form class="card-form" id="learn-form">${inputField('Command name','learn-name','','required maxlength="96"')}
+      <button class="card-button" type="button" id="learn-capture" data-capture>Capture signal</button><p id="capture-result" class="card-status" role="status">Waiting for a signal.</p>
+      <details><summary>Advanced</summary><div class="stack"><label for="learn-mode">Format</label><select id="learn-mode"><option value="raw">Raw timing</option><option value="keycode">Harmony code</option><option value="nec">NEC</option></select>
+        ${inputField('Protocol','learn-protocol','2')}${inputField('Code','learn-code')}<label for="learn-raw">Captured data</label><textarea id="learn-raw" rows="5" spellcheck="false"></textarea></div></details>
+      <div class="form-actions"><button class="save-button" type="submit" id="save-learned" disabled>Save command</button><button class="card-button" type="button" data-cancel-learn>Cancel</button></div></form>`;
+  const update = () => {
+    const mode=$('learn-mode').value;
+    $('save-learned').disabled=!$('learn-name').value.trim()||!(mode==='raw'?$('learn-raw').value.trim():$('learn-code').value.trim())||(mode==='keycode'&&!$('learn-protocol').value.trim());
+  };
+  ctx.content.oninput = ctx.content.onchange = update;
+  ctx.content.onclick = event => {
+    if(event.target.closest('[data-cancel-learn]'))return go(editHash(device));
+    if(event.target.closest('[data-capture]'))return work($('learn-capture'),'Listening…',async here=>{
+      notice('');
+      const result = await api('commands/learn',{});if(!here())return;
+      $('learn-raw').value=result.raw||'';$('learn-mode').value=result.mode||'raw';$('learn-protocol').value=result.protocolId||'2';$('learn-code').value=result.keycode||result.nec||'';
+      $('capture-result').textContent=result.analysis||'Capture received. Verify the signal before saving.';update();
+    });
+  };
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    return work($('save-learned'),'Saving…',async here=>{
+      const mode = $('learn-mode').value, code = $('learn-code').value;
+      const {stale} = await saveChange('commands/save',{deviceId:device.id,name:$('learn-name').value,mode,protocol:$('learn-protocol').value,nec:mode==='nec'?code:'',keycode:mode==='keycode'?code:'',raw:$('learn-raw').value});
+      if(here())goSaved(editHash(device),'Command saved',stale,{replace:true});
+    });
+  };
+}
+const BLUETOOTH_KEYS = ['up','down','left','right','enter','escape','backspace','home','space','tab','menu','pageup','pagedown'];
+function renderBluetoothKey(ctx) {
+  const device = ownDevice(ctx,'bluetooth');if(!device)return;
+  ctx.content.innerHTML = `<form class="card-form" id="key-form">${inputField('Command name','key-name','','required maxlength="96"')}<label for="key-choice">Key</label><select id="key-choice">${BLUETOOTH_KEYS.map(k=>`<option>${k}</option>`).join('')}</select>
+    <div class="form-actions"><button class="save-button" type="submit" id="key-save">Save command</button><button class="card-button" type="button" data-cancel-key>Cancel</button></div></form>`;
+  ctx.content.onclick = event => {if(event.target.closest('[data-cancel-key]'))go(editHash(device));};
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    return work($('key-save'),'Saving…',async here=>{
+      const {stale} = await saveChange('commands/save',{transport:'bluetooth',deviceId:device.id,name:$('key-name').value,script:'KEY '+$('key-choice').value,delayMs:35});
+      if(here())goSaved(editHash(device),'Key saved',stale,{replace:true});
+    });
+  };
+}
+// Which command each remote button of this device sends.
+function renderDeviceButtons(ctx) {
+  const device = ownDevice(ctx);if(!device)return;
+  const saved = config => config.layouts?.[device.id], base = JSON.stringify(saved(state.config));
+  const rows = structuredClone(saved(state.config)||defaultLayout(device.commands));
+  const options = selected => `<option value="">Choose command</option>${device.commands.map(c=>`<option value="${escape(c.name)}"${c.name===selected?' selected':''}>${escape(c.name)}</option>`).join('')}`;
+  const tool = (attribute, i, glyph, label, off=false) => `<button type="button" class="row-tool" data-${attribute}="${i}" aria-label="${label}" title="${label}"${off?' disabled':''}>${icon(glyph)}</button>`;
+  const draw = () => {
+    ctx.content.innerHTML = `<form id="layout-form" class="pick-form"><p class="edit-hint">These are the buttons of the original remote page. The remote here always shows every command.</p>
+      ${rows.map((r,i)=>`<div class="card-form assignment"><div class="row-tools"><select aria-label="Remote control" data-slot="${i}">${CONTROLS.map(([slot,label])=>`<option value="${slot}"${slot===r.slot?' selected':''}>${label}</option>`).join('')}</select>${tool('up',i,'ChevronUp','Move up',!i)}${tool('down',i,'ChevronDown','Move down',i===rows.length-1)}${tool('unassign',i,'Minus','Remove assignment')}</div>
+        <div class="fields"><input aria-label="Button label" data-label="${i}" value="${escape(r.label)}" maxlength="64" autocomplete="off"><select aria-label="Command" data-assign="${i}">${options(r.command)}</select></div></div>`).join('')}
+      <button class="add-row" type="button" data-add-assignment>${icon('Plus')}Assign a button</button>
+      <div class="pinned"><div class="form-actions"><button class="save-button" type="submit" id="layout-save">Save buttons</button><button class="card-button" type="button" data-cancel-layout>Cancel</button></div></div></form>`;
+  };
+  draw();
+  ctx.content.oninput = event => {const label = event.target.closest('[data-label]');if(label)rows[+label.dataset.label].label = label.value;};
+  ctx.content.onchange = event => {
+    const slot = event.target.closest('[data-slot]'), command = event.target.closest('[data-assign]');
+    if(slot)rows[+slot.dataset.slot].slot = slot.value;else if(command)rows[+command.dataset.assign].command = command.value;
+  };
+  ctx.content.onclick = event => {
+    const up = event.target.closest('[data-up]'), down = event.target.closest('[data-down]'), remove = event.target.closest('[data-unassign]');
+    if(event.target.closest('[data-cancel-layout]'))return go(editHash(device));
+    if(up||down) {
+      const i = +(up?up.dataset.up:down.dataset.down), j = up?i-1:i+1;
+      [rows[i],rows[j]] = [rows[j],rows[i]];draw();
+    } else if(remove){rows.splice(+remove.dataset.unassign,1);draw();}
+    else if(event.target.closest('[data-add-assignment]')) {
+      const control = CONTROLS.find(c=>!rows.some(r=>r.slot===c[0]));
+      if(!control)return notice('Every remote control has an assignment.',true);
+      rows.push({slot:control[0],label:control[1],command:''});draw();
+    }
+  };
+  ctx.content.onsubmit = event => {
+    event.preventDefault();
+    return work($('layout-save'),'Saving…',async here=>{
+      const done = await saveConfiguration(config=>{
+        if(JSON.stringify(saved(config))!==base&&!confirm('These buttons were changed on another device since you started editing. Replace them with your version?'))return false;
+        config.layouts||={};config.layouts[device.id] = rows.filter(r=>r.command);
+      });
+      if(done&&here())go(routeHash('device',device.id),'Remote buttons saved.',{replace:true});
+    });
+  };
+}
 // What an empty list says: the owner is pointed at the settings pages, a controller is told who can fill it.
-const emptyList = (what, verb) => `<div class="placeholder"><p>${owner()?`No ${what} yet. ${verb} in the full settings pages.`:`No ${what} yet. The owner has not set any up.`}</p></div>`;
+const emptyList = (what, advice) => `<div class="placeholder"><p>${owner()?`No ${what} yet. ${advice}`:`No ${what} yet. The owner has not set any up.`}</p></div>`;
 function renderActivities(ctx) {
   const activities = state.config.activities||[];
-  ctx.content.innerHTML = `${restoredHtml()}<div class="list">${activities.map(activityRow).join('')||emptyList('activities','Create one')}</div>`;
+  ctx.content.innerHTML = `${restoredHtml()}<div class="list">${activities.map(activityRow).join('')||emptyList('activities','Create one in the full settings pages.')}</div>`;
   // Starting an activity takes seconds and the user may have navigated away
   // by the time it finishes: only touch the screen while it is still showing.
   const onScreen = () => ctx.content.isConnected && parseRoute(location.hash).name==='activities';
@@ -799,7 +1641,7 @@ function deviceRow(device) {
   return `<div class="row"><a class="row-main" href="${routeHash('device',device.id)}"><span class="row-icon neutral">${icon(Object.hasOwn(DEVICE_ICONS,device.type)?DEVICE_ICONS[device.type]:'Radio')}</span><span class="row-text"><strong>${escape(device.name)}</strong><small>${escape(type)} · ${count} ${count===1?'command':'commands'}</small></span>${icon('ChevronRight')}</a></div>`;
 }
 function renderDevices(ctx) {
-  ctx.content.innerHTML = `<div class="list">${state.devices.map(deviceRow).join('')||emptyList('devices','Add one')}</div>`;
+  ctx.content.innerHTML = `<div class="list">${state.devices.map(deviceRow).join('')||emptyList('devices','Add one under Setup › Devices.')}</div>`;
 }
 // [slot, label, icon, command-name aliases]. Slot, label and aliases must match
 // app.js's `controls` (test_go_shell.mjs fails if they drift); only the icon
@@ -1804,6 +2646,8 @@ function placeholder(ctx, text) {ctx.content.innerHTML=`<div class="placeholder"
 
 function show() {
   const {name, params} = parseRoute(location.hash), screen = screens[name], ctx = {params, content:$('content'), actions:$('header-actions'), setTitle};
+  screenVisit++;
+  if(inSetup({name,params}))setupHash=location.hash;
   stopHold(false);
   for(const handler of SCREEN_HANDLERS)ctx.content[handler]=null;
   ctx.actions.onclick=null;leaveGuard=null;
@@ -1814,7 +2658,7 @@ function show() {
   setTitle(screen.title);
   $('back').hidden = !screen.parent;
   $('back').dataset.parent = screen.parent||'';
-  $('back').dataset.href = screen.backTo || (screen.parent ? routeHash(screen.parent,...(screen.parentParams?.(params)||[])) : '');
+  $('back').dataset.href = (typeof screen.backTo==='function' ? screen.backTo(params) : screen.backTo) || (screen.parent ? routeHash(screen.parent,...(screen.parentParams?.(params)||[])) : '');
   document.body.dataset.reserveNotice = String(!!screen.reserveNotice);
   document.body.dataset.screen = name;
   const remote = REMOTE_ROUTES.includes(name);
@@ -1824,8 +2668,10 @@ function show() {
   $('tabs').hidden = !!screen.parent;
   $('tabs').querySelector('[data-tab=setup]').hidden = !setupHasContent();
   $('tabs').querySelectorAll('[data-tab]').forEach(a=>{if(a.dataset.tab===screen.tab)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
+  const message=arriving;arriving=null;
   notice('');
   $('content').innerHTML='';
+  if(message)notice(...message);
   screen.render(ctx);
   $('content').setAttribute('aria-busy','false');
   $('content').focus({preventScroll:true});window.scrollTo(0,0);
@@ -1881,7 +2727,7 @@ async function pollSession() {
 }
 
 if(typeof document!=='undefined'&&$('content')) {
-  window.addEventListener('hashchange',()=>{if(state.config)show();});
+  window.addEventListener('hashchange',routeChanged);
   $('back').addEventListener('click',()=>{if(leaveGuard&&!leaveGuard())return;{const href=$('back').dataset.href||routeHash('activities');if(href.startsWith('/'))location.assign(href);else location.hash=href;}});
   const recheck = () => {connection(null);boot();};
   $('connection').addEventListener('click',recheck);

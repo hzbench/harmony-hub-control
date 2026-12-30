@@ -18,7 +18,7 @@ const el=id=>elements[id]||=({id,dataset:{},classList:{add(){},remove(){}},hidde
 const context=vm.createContext({document:{getElementById:el,title:'',body:{dataset:{}},addEventListener(type,fn,capture){(context.listeners||(context.listeners=[])).push({type,fn,capture});},createElement:tag=>({tagName:tag.toUpperCase()}),hidden:false},window:{addEventListener(type,fn){(this.listeners||(this.listeners=[])).push({type,fn});},scrollTo(){}},location:{hash:'',replace(url){context.replaced=url;},assign(url){context.assigned=url;}},history:{replaceState(){},pushState(){context.pushed=(context.pushed||0)+1;},back(){context.backed=(context.backed||0)+1;}},
   confirm:message=>{(context.confirmed||(context.confirmed=[])).push(message);return context.confirmAnswer!==false;},navigator:{vibrate(){context.vibrated=(context.vibrated||0)+1;}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},setTimeout:()=>0,clearTimeout(){},fetch:async()=>{throw new TypeError('offline');},AbortController,URL,structuredClone,atob});
 const inert=source.replace(/\n  boot\(\);\n\}\s*$/,'\n}');assert.notEqual(inert,source,'boot() auto-run not found');
-vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses,wifiStatusText,wifiHealthText,wifiEventText,wifiLogHtml,mqttStatusText,applyTheme,pollSession};',context);
+vm.runInContext(inert.replace('const state =','var state =')+'\nthis.exports={parseRoute,routeHash,connection,state,needsFullUi,api,show,screens,renderActivities,renderDevices,deviceRemoteHtml,renderDeviceRemote,remoteBlocks,remoteHtml,renderActivityRemote,CONTROLS,controlFor,volumeTarget,editorSlots,availableCommands,addButton,insertRow,moveRow,removeRow,gridRows,canAddRow,setRowCount,setPinnedCount,rowCountsOf,removeButton,editorHtml,renderEditor,screenOf,MAX_CELLS,layoutShape,startDraft,submitLayout,getLeaveGuard:()=>leaveGuard,cloneScreen,withSlots,announceHub,loadDevices,tap,beginHold,typingPlan,createTyper,openKeyboard,KEYBOARD_COMMAND,setRunningActivity,syncHubActivity,announceRunning,channelChoices,ROKU_BUILTIN_NAMES,channelRowHtml,channelFace,parseRelease,installRelease,waitForHub,pauses,wifiStatusText,wifiHealthText,wifiEventText,wifiLogHtml,mqttStatusText,applyTheme,pollSession,routeChanged,resetProfiles(){profileIndex=undefined;profileIndexKey="";profileProblems=[];sourceEntries.clear();}};',context);
 const {parseRoute,routeHash,connection,state,needsFullUi,api,show}=context.exports;
 
 assert.deepEqual(JSON.parse(JSON.stringify(parseRoute(''))),{name:'activities',params:[]});
@@ -1445,11 +1445,11 @@ console.log('Editing changes only a local draft in fixed slots; Save is one writ
   state.config={activities:[]};state.session={role:'owner'};context.location.hash='#/devices';show();
   assert.equal(content.onpointerdown,null);assert.equal(content.onkeydown,null);assert.equal(content.oncontextmenu,null);assert.equal(el('header-actions').onclick,null);assert.equal(X.getLeaveGuard(),null);
 }
-// Setup links to its own screens, and into the original pages, which still own device setup and activity steps.
+// Setup links to its own screens, and into the original pages, which still own activity steps.
 {
   const content={innerHTML:''};
   X.screens.setup.render({content,actions:{},params:[],setTitle(){}});
-  assert.deepEqual([...content.innerHTML.matchAll(/<a class="row-main" href="([^"]+)"/g)].map(m=>m[1]),['#/update','/#devices','/#activities','#/settings']);
+  assert.deepEqual([...content.innerHTML.matchAll(/<a class="row-main" href="([^"]+)"/g)].map(m=>m[1]),['#/update','#/manage','/#activities','#/settings']);
   assert.match(content.innerHTML,/IR codes/);
 }
 console.log('Setup links to its own screens and into the original pages');
@@ -1491,7 +1491,7 @@ console.log('Setup links to its own screens and into the original pages');
 
   // The owner sees everything, and a role that changes while the page is open grows the owner rows without a reload.
   state.session={role:'owner',csrf:'c'};content=render();
-  assert.deepEqual(links(content.innerHTML),['#/update','/#devices','/#activities','#/settings']);
+  assert.deepEqual(links(content.innerHTML),['#/update','#/manage','/#activities','#/settings']);
   assert.match(content.innerHTML,/hub-name/);assert.doesNotMatch(content.innerHTML,/data-full-access/,'the owner has full access already');
   X.show();assert.equal(setupTab().hidden,false);
   state.session={role:'control',csrf:'c',buttonAvailable:false};X.show();assert.equal(setupTab().hidden,true);
@@ -1501,7 +1501,7 @@ console.log('Setup links to its own screens and into the original pages');
   for(const route of ['#/update','#/roku']){context.location.hash=route;X.show();assert.match(el('content').innerHTML,/Only the hub owner/,route);}
   // An empty list tells a controller who can fill it, and the owner where to.
   const saved=state.devices;state.devices=[];state.config={activities:[]};
-  for(const [role,devices,activities] of [['control',/owner has not set any up/,/owner has not set any up/],['owner',/Add one in the full settings pages/,/Create one in the full settings pages/]]){
+  for(const [role,devices,activities] of [['control',/owner has not set any up/,/owner has not set any up/],['owner',/Add one under Setup › Devices\./,/Create one in the full settings pages/]]){
     state.session={role};
     const d={innerHTML:''},a={innerHTML:'',isConnected:true};X.renderDevices({content:d,params:[]});X.renderActivities({content:a,params:[]});
     assert.match(d.innerHTML,devices,role);assert.match(a.innerHTML,activities,role);
@@ -1722,7 +1722,7 @@ console.log('The owner can name the hub and the app is told');
   // Only the owner can change Rokus.
   state.session={role:'control'};const plain={innerHTML:''};X.screens.roku.render({content:plain,actions:{},params:[],setTitle(){}});
   assert.match(plain.innerHTML,/Only the hub owner/);assert.doesNotMatch(plain.innerHTML,/roku-name/);
-  assert.equal(X.screens.roku.parent,'devices');assert.equal(X.screens.roku.backTo,'/#devices','Back goes to the device list it was opened from');
+  assert.equal(X.screens.roku.parent,'manage','Back goes to the device list it was opened from');assert.equal(X.screens.roku.backTo,undefined);
 }
 console.log('The owner can add, test and remove a Roku; Rokus appear as devices');
 // Which commands the lock-screen buttons send: the same choice the hardware volume keys make.
@@ -2027,6 +2027,228 @@ console.log('Software update: file checks, chunked upload, the wait through the 
   answers={'POST maintenance/reboot':Error('x')};state.online=true;await click('data-reboot');assert.equal(state.online,true);assert.deepEqual(note(),['x','true']);
 }
 console.log('Settings: controllers, backups, Home Assistant, Wi-Fi and reboot do what the original page did, with its questions, messages and owner-only rule');
+// ---- Devices: the list to edit, the editor, adding, learning and testing ----
+{
+  // The code copied from the original UI is the same in both, so a profile is found, read and laid out alike.
+  const cut=(text,from,to)=>text.slice(text.indexOf(from),text.indexOf(to,text.indexOf(from)));
+  const shared=text=>cut(text,'const profileNorm=','async function loadProfileIndex()')+cut(text,'async function loadProfileIndex()','\n}\n');
+  assert.ok(shared(source).length>10000);assert.equal(shared(source),shared(appSource),'profile search and sources match app.js');
+  for(const start of ['function profilePayload(','function deviceTypeOptions(','function deviceTestStatus(','function deviceInUse('])
+    assert.equal(cut(source,start,'\n}\n').split('\nasync function')[0].split('\nfunction renderPick')[0].trim(),cut(appSource,start,'\n}\n').split('\nasync function')[0].trim(),start);
+
+  const calls=[],settle=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+  const content=el('content'),note=()=>[el('notice').textContent,el('notice').dataset.error],hash=()=>context.location.hash;
+  const realHistory=context.history;let backs=0;const stack=[];
+  context.history={replaceState(s,t,url){context.location.hash=url;stack[Math.max(0,stack.length-1)]=url;},pushState(s,t,url){context.location.hash=url;stack.push(url);},back(){backs++;}};
+  let answers={},hub;
+  const freshHub=()=>({revision:30,layouts:{},deviceSetup:{},activities:[]});
+  const inventory=()=>[{id:'1',name:'LG C5',manufacturer:'LG',model:'C5',type:'Television',commands:[{name:'Vol_dn'},{name:'Mute'},{name:'<b>'}]}];
+  let ir=inventory(),bt=[{id:'b1',name:'Stick',type:'fire',bdaddr:'02:00:00:00:00:01',commands:[{name:'Up'}]}],failReads=false;
+  context.api=async(path,body)=>{
+    calls.push(body?{path,body:J(body)}:{path});
+    if(!body&&failReads)throw Error('unreachable');
+    const answer=answers[(body?'POST ':'')+path];
+    if(answer!==undefined){const value=typeof answer==='function'?await answer(body):answer;if(value instanceof Error)throw value;if(!body||path!=='configuration')return value;}
+    if(path==='configuration'){if(!body)return J(hub);hub={...J(body.configuration),revision:hub.revision+1};return {ok:true};}
+    if(path==='devices'&&!body)return {devices:J(ir)};if(path==='bluetooth/devices')return {devices:J(bt)};if(path==='network/devices')return {devices:[]};
+    if(body&&/^(devices|commands\/(save|import))$/.test(path))hub.revision++;
+    return {ok:true};
+  };
+  context.operation=async()=>({state:'completed'});
+  const posts=()=>calls.filter(c=>c.body);
+  const open=async(route,role='owner')=>{state.session={role,id:'me',csrf:'c'};state.online=true;context.location.hash=route;stack.push(route);show();await settle();};
+  const reset=async()=>{hub=freshHub();ir=inventory();state.config=J(hub);state.devices=[...J(ir).map(d=>({...d,transport:'ir'})),...J(bt).map(d=>({...d,transport:'bluetooth'}))];state.draft=state.retry=state.pick=null;answers={};failReads=false;calls.length=0;context.confirmed=[];context.confirmAnswer=true;};
+  const target=(selector,node={})=>({dataset:{},disabled:false,textContent:'',...node,closest(sel){return sel===selector?this:null;}});
+  const click=async(selector,dataset={})=>{const button=target(selector,{dataset});await content.onclick({target:button});await settle();return button;};
+  const change=(selector,node)=>content.onchange({target:target(selector,node)});
+  const submit=async(id='',value='')=>{await content.onsubmit({preventDefault(){},target:{id},submitter:{value}});await settle();};
+  const fill=values=>{for(const [id,value] of Object.entries(values))el(id).value=value;};
+  const ROUTES=['add-device','add-bluetooth','find-profile','find-profile/1','import-profile','import-profile/1','add-learn','add-details','pick-commands','pick-commands/1','add-review','device-edit/1','test-device/1','test-failed/1','learn/1','bluetooth-key/b1','device-buttons/1'];
+
+  // The list: details, test state, and for the owner Add device, the editor and the Roku screen. A controller only opens remotes.
+  await reset();hub.deviceSetup={1:{status:'responded',testedCommand:'Mute'}};
+  await open('#/manage');
+  assert.match(content.innerHTML,/href="#\/add-device"/);assert.match(content.innerHTML,/href="#\/device-edit\/1"/);assert.match(content.innerHTML,/href="#\/device\/1"/);
+  assert.match(content.innerHTML,/3 commands · Mute confirmed/,'the list is read from the hub again when it is opened');assert.match(content.innerHTML,/Bluetooth fire/);
+  assert.equal(el('back').dataset.href,'#/setup');
+  state.devices.push({id:'r',name:'Den Roku',model:'tv',type:'Roku',transport:'roku',commands:[]});answers['network/devices']={devices:[{id:'r',name:'Den Roku',model:'tv',type:'Roku',commands:[]}]};
+  await open('#/manage');assert.match(content.innerHTML,/href="#\/roku" title="Edit Den Roku"/);assert.match(content.innerHTML,/Roku TV/);assert.match(content.innerHTML,/Rokus are managed on the/);
+  await open('#/device-edit/r');assert.equal(hash(),'#/roku');
+  await open('#/manage','control');assert.match(content.innerHTML,/href="#\/device\/1"/);assert.doesNotMatch(content.innerHTML,/add-device|device-edit|#\/roku/);
+  // Every other screen refuses a controller and asks the hub nothing.
+  for(const route of ROUTES){await reset();await open('#/'+route,'control');assert.match(content.innerHTML,/Only the hub owner can add or change devices\./,route);assert.equal(content.onsubmit,null,route);assert.deepEqual(calls,[],route);assert.equal(context.document.body.dataset.reserveNotice,'true',route);}
+  await reset();for(const route of ['device-edit/9','learn/9','find-profile/9','test-device/9']){await open('#/'+route);assert.match(content.innerHTML,/no longer exists/,route);}
+  for(const route of ['learn/b1','bluetooth-key/1','find-profile/b1']){await open('#/'+route);assert.match(content.innerHTML,/not available for this device/,route);}
+  console.log('Setup > Devices lists what can be edited; a controller only gets the remotes');
+
+  // The editor: one update with the revision it was opened with, so the hub refuses it after a change elsewhere.
+  await reset();hub.deviceSetup=state.config.deviceSetup={1:{status:'no-response',source:'TVs/<LG>.ir'}};
+  await open('#/device-edit/1');
+  assert.match(content.innerHTML,/Test did not respond/);assert.match(content.innerHTML,/TVs\/&lt;LG&gt;\.ir/);assert.match(content.innerHTML,/data-command="&lt;b&gt;"/);assert.equal(el('back').dataset.href,'#/manage');
+  for(const link of ['learn/1','find-profile/1','import-profile/1','device-buttons/1'])assert.ok(content.innerHTML.includes(`href="#/${link}"`),link);
+  fill({'device-name':'Den TV',manufacturer:'LG',model:'C5','device-type':'Television'});hub.revision=44;await submit();
+  assert.deepEqual(posts(),[{path:'devices',body:{action:'update',deviceId:'1',name:'Den TV',transport:'ir',manufacturer:'LG',model:'C5',type:'Television',bdaddr:'',revision:30}}],'not the newer revision');
+  assert.deepEqual(note(),['Device saved.','false']);assert.equal(hash(),'#/device-edit/1');
+  answers['POST devices']=Error('Configuration changed in another browser. Reload before saving.');calls.length=0;await submit();
+  assert.deepEqual(note(),['Configuration changed in another browser. Reload before saving.','true']);assert.equal(posts().length,1,'not sent again');
+  // Opened while the list is still being read again: the old form never goes out with the new revision.
+  {await reset();hub.revision=70;let finish;answers['bluetooth/devices']=undefined;const plain=context.api;context.api=async(path,body)=>{if(path==='devices'&&!body)await new Promise(resolve=>finish=resolve);return plain(path,body);};
+    await open('#/manage');await open('#/device-edit/1');finish();await settle();context.api=plain;calls.length=0;await submit();assert.equal(posts()[0].body.revision,30);
+    await reset();await open('#/device-edit/1');}
+  // Deleting asks first.
+  delete answers['POST devices'];context.confirmAnswer=false;context.confirmed=[];calls.length=0;await click('[data-delete-device]');
+  assert.deepEqual(context.confirmed,['Delete this device from the hub?']);assert.deepEqual(calls,[]);
+  context.confirmAnswer=true;await click('[data-delete-device]');
+  assert.deepEqual(posts(),[{path:'devices',body:{action:'delete',deviceId:'1',transport:'ir',revision:hub.revision-1}}]);assert.equal(hash(),'#/manage');
+  // A save that worked is never reported as failed because the list could not be read afterwards.
+  await reset();await open('#/device-edit/1');answers['POST devices']=()=>{failReads=true;return {ok:true};};await submit();
+  assert.deepEqual(note(),['Device saved, but the view could not refresh. Reconnect to open it.','true']);
+  // Bluetooth: its own fields and pairing actions.
+  await reset();await open('#/device-edit/b1');assert.match(content.innerHTML,/value="fire" selected/);assert.match(content.innerHTML,/href="#\/bluetooth-key\/b1"/);assert.doesNotMatch(content.innerHTML,/data-test-device|#\/learn/);
+  fill({'device-name':'Stick','bt-type':'fire','bt-address':'02:00:00:00:00:01'});answers['bluetooth/pair']=answers['POST bluetooth/pair']={responseRaw:'hci0 <up>'};
+  for(const action of ['pairing_on','adapter_status','pairing_off']){calls.length=0;await click('[data-bluetooth]',{bluetooth:action});assert.deepEqual(calls,[{path:'bluetooth/pair',body:{action,type:'fire',name:'Harmony Keyboard',bdaddr:'02:00:00:00:00:01'}}]);}
+  assert.equal(el('bt-result').textContent,'hci0 <up>');assert.equal(el('bt-result').hidden,false);
+  calls.length=0;await submit();assert.deepEqual(posts()[0].body,{action:'update',deviceId:'b1',name:'Stick',transport:'bluetooth',manufacturer:'',model:'',type:'fire',bdaddr:'02:00:00:00:00:01',revision:30});
+  await open('#/bluetooth-key/b1');fill({'key-name':'Go home','key-choice':'home'});calls.length=0;await submit();
+  assert.deepEqual(posts()[0],{path:'commands/save',body:{transport:'bluetooth',deviceId:'b1',name:'Go home',script:'KEY home',delayMs:35,revision:31}});assert.deepEqual(note(),['Key saved.','false']);assert.equal(hash(),'#/device-edit/b1');
+  const keys=text=>cut(text,"['up','down','left','right','enter'",']');assert.equal(keys(source),keys(appSource));
+  await open('#/add-bluetooth');fill({'device-name':'New stick','bt-type':'wii','bt-address':''});calls.length=0;
+  answers['POST devices']=body=>{bt=[...bt,{id:'b2',name:body.name,type:body.type,commands:[]}];return {ok:true};};await submit();bt=bt.slice(0,1);
+  assert.deepEqual(posts()[0].body,{action:'create',deviceId:'',name:'New stick',transport:'bluetooth',manufacturer:'',model:'',type:'wii',bdaddr:'',revision:hub.revision});assert.equal(hash(),'#/device-edit/b2');
+  console.log('Device editor: update, delete, pairing and key commands send what the original did, once, with its questions and messages');
+
+  // Learning a command for a saved device.
+  await reset();await open('#/learn/1');fill({'learn-name':'','learn-mode':'raw','learn-raw':'','learn-code':'','learn-protocol':'2'});content.oninput({});assert.equal(el('save-learned').disabled,true);
+  answers['POST commands/learn']=Error('No IR signal received.');await click('[data-capture]');assert.deepEqual(note(),['No IR signal received.','true']);assert.equal(posts().length,1);
+  answers['POST commands/learn']={raw:'F1P2',mode:'raw',protocolId:2,analysis:'Raw timing.'};await click('[data-capture]');
+  assert.equal(el('capture-result').textContent,'Raw timing.');assert.equal(el('save-learned').disabled,true,'still needs a name');
+  fill({'learn-name':'Sleep'});content.oninput({});assert.equal(el('save-learned').disabled,false);
+  fill({'learn-mode':'nec'});content.oninput({});assert.equal(el('save-learned').disabled,true);fill({'learn-mode':'keycode','learn-code':'G:x','learn-protocol':''});content.oninput({});assert.equal(el('save-learned').disabled,true);
+  fill({'learn-protocol':'2'});content.oninput({});calls.length=0;await submit();
+  assert.deepEqual(posts(),[{path:'commands/save',body:{deviceId:'1',name:'Sleep',mode:'keycode',protocol:'2',nec:'',keycode:'G:x',raw:'F1P2',revision:30}}]);assert.deepEqual(note(),['Command saved.','false']);assert.equal(hash(),'#/device-edit/1');
+  assert.match(source,/path==='commands\/learn'\?25000:12000/,'a capture may take as long as in the original UI');
+
+  // Remote buttons: assign, move, remove, and one write that asks before replacing someone else's change.
+  await reset();await open('#/device-buttons/1');
+  const slots=()=>[...content.innerHTML.matchAll(/data-label="\d+" value="([^"]*)"/g)].map(m=>m[1]);
+  assert.deepEqual(slots(),['Volume down','Mute'],'starts from the matched commands');
+  await click('[data-down]',{down:'0'});assert.deepEqual(slots(),['Mute','Volume down']);await click('[data-up]',{up:'1'});assert.deepEqual(slots(),['Volume down','Mute']);
+  await click('[data-add-assignment]');assert.deepEqual(slots(),['Volume down','Mute','Power']);await click('[data-unassign]',{unassign:'1'});
+  content.oninput({target:target('[data-label]',{dataset:{label:'0'},value:'Quieter'})});calls.length=0;await submit();
+  assert.deepEqual(posts()[0].body.configuration.layouts,{1:[{slot:'volumedown',label:'Quieter',command:'Vol_dn'}]},'a button without a command is not saved');assert.deepEqual(note(),['Remote buttons saved.','false']);assert.equal(hash(),'#/device/1');
+  await open('#/device-buttons/1');hub.layouts[1]=[];context.confirmAnswer=false;context.confirmed=[];calls.length=0;await submit();assert.equal(context.confirmed.length,1);assert.equal(posts().length,0);
+  await open('#/device-buttons/1');for(let i=0;i<30;i++)await click('[data-add-assignment]');assert.deepEqual(note(),['Every remote control has an assignment.','true']);
+  console.log('Learning a command and assigning remote buttons work on the hub\'s current setup');
+
+  // ---- Adding an infrared device ----
+  const row=(name,extra={})=>({name,keycode:'G:'+name,...extra});let parsed=[row('Weird'),row('Mute'),row('Power'),{name:'Unusable'}];
+  const parsedWith=[];context.window.harmonyParseProfile=(text,source,path)=>{parsedWith.push([text,source,path]);return J(parsed);};
+  const tree=['TVs/LG/LG_C2.ir','TVs/LG/LG.ir','TVs/Sony/Sony_X1.ir'].map(path=>({type:'blob',path}));
+  const fetched=[],realFetch=context.fetch;context.AbortSignal=AbortSignal;context.TextEncoder=TextEncoder;let github=()=>({ok:true,status:200,json:async()=>({tree})});
+  context.fetch=async url=>{fetched.push(url);return url.includes('api.github.com')?github(url):{ok:true,status:200,text:async()=>'profile text'};};
+  store.delete('harmony-sources');X.resetProfiles();
+  await reset();await open('#/add-device');
+  for(const link of ['find-profile','import-profile','add-learn'])assert.ok(content.innerHTML.includes(`href="#/${link}"`));assert.match(content.innerHTML,/<option value="roku">Roku \(on your network\)<\/option>/);
+  assert.match(content.innerHTML,/aria-current="step">1\. Profile/);
+  const select=target('#transport',{value:'roku'});content.onchange({target:select});assert.equal(hash(),'#/roku');assert.equal(select.value,'ir');
+  await open('#/add-device');change('#transport',{value:'bluetooth'});assert.equal(hash(),'#/add-bluetooth');change('#transport',{value:'ir'});assert.equal(hash(),'#/add-device');
+  // Search.
+  await open('#/find-profile');fill({'profile-type':'','profile-brand':'','profile-model':''});await submit('search-form');assert.deepEqual(note(),['Enter a brand, a model or a device type.','true']);
+  fill({'profile-brand':'LG','profile-model':'C5'});await submit('search-form');
+  const results=()=>el('profile-results').innerHTML;
+  assert.match(results(),/No profile for C5\. These are the closest LG profiles/);assert.match(results(),/Generic profile for this brand/);assert.equal((results().match(/data-profile=/g)||[]).length,2);
+  await click('[data-profile]',{profile:'0'});
+  assert.equal(hash(),'#/add-details');assert.match(fetched.at(-1),/^https:\/\/raw\.githubusercontent\.com\/Lucaslhm\/Flipper-IRDB\/main\/TVs\/LG\/LG/);
+  assert.deepEqual([state.draft.manufacturer,state.draft.model,state.draft.type],['LG','C5','Television'],'the model is the one asked for');assert.equal(el('back').dataset.href,'#/find-profile');
+  // Leaving an unsaved setup asks; declining stays on the step. Steps of the setup do not ask.
+  context.confirmAnswer=false;context.confirmed=[];await click('[data-cancel-setup]');assert.deepEqual(context.confirmed,['Discard this unsaved device setup?']);assert.equal(hash(),'#/add-details');
+  context.location.hash='#/manage';X.routeChanged();assert.equal(hash(),'#/add-details');assert.equal(context.confirmed.length,2);assert.ok(state.draft);
+  context.location.hash='#/find-profile';X.routeChanged();await settle();assert.equal(context.confirmed.length,2);assert.match(results(),/closest LG profiles/,'Back shows the same results again');
+  context.confirmAnswer=true;
+  // Details, commands, review.
+  await open('#/add-details');fill({'device-name':'  Den <TV> ',manufacturer:'LG',model:'C5','device-type':'Television'});content.oninput({});
+  parsed=[{name:'Unusable'}];await submit();assert.deepEqual(note(),['No supported commands found in this file.','true']);assert.equal(hash(),'#/add-details');
+  parsed=[row('Weird'),row('Mute'),row('Power'),{name:'Unusable'}];await submit();
+  assert.equal(hash(),'#/pick-commands');assert.deepEqual(parsedWith.at(-1),['profile text','flipper',state.draft.profilePath]);
+  assert.match(content.innerHTML,/3 available; 1 unsupported, excluded/);assert.equal(el('selection-count').textContent,'3 commands selected');
+  await click('[data-select]',{select:'none'});assert.equal(el('accept-profile').disabled,true);await click('[data-select]',{select:'basic'});assert.equal(el('selection-count').textContent,'2 commands selected');
+  change('[name=command]',{value:'2',checked:true});assert.equal(el('selection-count').textContent,'3 commands selected');
+  await submit();assert.equal(hash(),'#/add-review');assert.match(content.innerHTML,/3 commands - not tested/);assert.equal(el('title').textContent,'Review Den <TV>');assert.deepEqual(posts(),[],'nothing has reached the hub');
+  assert.deepEqual(J(state.draft.layout),[{slot:'power',label:'Power',command:'Power'},{slot:'mute',label:'Mute',command:'Mute'}]);
+  change('[data-review]',{dataset:{review:'mute'},value:''});change('[data-review]',{dataset:{review:'menu'},value:'Weird'});
+  // Back to the commands and forward again keeps those assignments.
+  assert.equal(el('back').dataset.href,'#/pick-commands');await open('#/pick-commands');await submit();assert.deepEqual(J(state.draft.layout).map(b=>b.slot),['power','menu']);
+  // Too much for one request is refused here.
+  const kept=state.draft.commands;state.draft.commands=[row('Big',{raw:'F'.repeat(500001)})];await submit('setup-review','later');assert.deepEqual(note(),['Selected commands exceed the hub request limit. Choose fewer commands.','true']);assert.deepEqual(posts(),[]);state.draft.commands=kept;
+  // A failed save keeps the draft; a second tap while saving sends nothing; the setup is over once saved.
+  answers['POST devices']=Error('Duplicate command.');await submit('setup-review','test');assert.deepEqual(note(),['Duplicate command.','true']);assert.ok(state.draft);assert.equal(posts().length,1);
+  let release;hub.revision=60;answers['POST devices']=body=>new Promise(resolve=>release=()=>{ir=[...ir,{id:'7',name:body.name,manufacturer:'LG',model:'C5',type:'Television',commands:kept.map(c=>({name:c.name}))}];resolve({ok:true,deviceId:'7'});});
+  calls.length=0;const saving=submit('setup-review','test');await settle();await submit('setup-review','test');assert.equal(el('save-test').disabled,true);
+  context.location.hash='#/pick-commands';X.routeChanged();context.location.hash='#/add-review';X.routeChanged();await submit('setup-review','later');assert.equal(posts().length,1,'going back and forth does not unlock it');
+  release();await saving;await settle();
+  assert.deepEqual(posts(),[{path:'devices',body:{action:'create-profile',transport:'ir',name:'Den <TV>',manufacturer:'LG',model:'C5',type:'Television',payload:'Mute|G:Mute\nPower|G:Power\nWeird|G:Weird',layout:[{slot:'power',label:'Power',command:'Power'},{slot:'menu',label:'Menu',command:'Weird'}],source:'TVs/LG/LG.ir',revision:60}}]);
+  assert.equal(state.draft,null);assert.equal(hash(),'#/test-device/7');assert.ok(!stack.includes('#/add-review')||stack.at(-1)==='#/test-device/7');
+  // The phone's Back reaches the steps of the finished setup: they pass it on, and send nothing.
+  backs=0;calls.length=0;await open('#/add-review');assert.match(content.innerHTML,/no longer open/);assert.equal(backs,1);assert.equal(content.onsubmit,null);assert.deepEqual(calls,[]);
+
+  // Testing: one send, then the answer is recorded for that command only.
+  await open('#/test-device/7');assert.equal(el('send-test').disabled,true,'no volume down to suggest');el('test-command').value='Mute';change('#test-command',{});assert.equal(el('send-test').disabled,false);
+  calls.length=0;await click('[data-answer]',{answer:'responded'});assert.deepEqual(calls,[],'nothing was sent yet, so there is nothing to answer');
+  context.operation=async()=>{throw Error('The IR sender is busy.');};await click('[data-send-test]');assert.deepEqual(note(),['The IR sender is busy.','true']);assert.equal(el('test-response').hidden,true);assert.equal(posts().length,1,'a failed press is not sent again');
+  context.operation=async()=>({state:'cancelled'});await click('[data-send-test]');assert.deepEqual(note(),['Command was cancelled.','true']);
+  context.operation=async()=>({state:'completed'});calls.length=0;await click('[data-send-test]');assert.deepEqual(calls,[{path:'commands/send',body:{deviceId:'7',command:'Mute',transport:'ir',mode:'tap'}}]);assert.deepEqual(note(),['Sent to the hub.','false']);assert.equal(el('test-response').hidden,false);
+  hub.deviceSetup={7:{status:'untested',source:'x.ir',testedCommand:''}};calls.length=0;await click('[data-answer]',{answer:'no-response'});
+  assert.deepEqual(posts().map(c=>[c.path,c.body.configuration.deviceSetup[7]]),[['configuration',{status:'no-response',source:'x.ir',testedCommand:'Mute'}]]);assert.equal(hash(),'#/test-failed/7');
+  // Keep it, or try another profile: only while no activity uses it, also according to the hub.
+  await click('[data-keep-device]');assert.equal(hash(),'#/device-edit/7');assert.deepEqual(note(),['No response recorded. Check the profile and try again.','false']);
+  await open('#/test-failed/7');hub.activities=[{id:'a',name:'A',steps:[{deviceId:'7'}]}];calls.length=0;await click('[data-try-another]');assert.deepEqual(note(),['An activity uses this device. Remove it there first, or keep it.','true']);assert.deepEqual(posts(),[]);
+  hub.activities=[];delete answers['POST devices'];await click('[data-try-another]');await settle();
+  assert.deepEqual(posts(),[{path:'devices',body:{action:'delete',deviceId:'7',transport:'ir',revision:hub.revision-1}}]);assert.equal(hash(),'#/find-profile');assert.deepEqual(note(),['Removed. Choose another profile; your details are kept.','false']);
+  assert.match(results(),/Already tried: no response/);assert.ok(results().indexOf('LG C2')<results().indexOf('Already tried'),'tried ones go last');
+  await click('[data-profile]',{profile:'0'});assert.deepEqual([state.draft.nameInput,state.draft.model,state.draft.profilePath],['Den <TV>','C5','TVs/LG/LG_C2.ir'],'the details stay, the profile changes');
+  // A yes ends it.
+  state.draft=null;state.retry={deviceId:'1',tried:[]};await open('#/test-device/1');el('test-command').value='Mute';await click('[data-send-test]');await click('[data-answer]',{answer:'responded'});
+  assert.equal(state.retry,null);assert.deepEqual(note(),['Mute confirmed. Other commands are not yet tested.','false']);assert.equal(hash(),'#/device-edit/1');
+  console.log('Adding a device: search, details, commands and review save once at the end; a failed test can try another profile');
+
+  // Importing a file; learning a new device; saving without testing.
+  await reset();await open('#/add-device');await open('#/import-profile');
+  const file=async(size,text='file text')=>{await content.onchange({target:target('#profile-file',{files:[{name:'my_tv.ir',size,text:async()=>text}]})});await settle();};
+  await file(2*1024*1024+1);assert.deepEqual(note(),['Profile exceeds the 2 MB import limit.','true']);
+  await file(9);assert.equal(hash(),'#/add-details');assert.equal(state.draft.nameHint,'my_tv');assert.match(content.innerHTML,/does not say what kind of device it is/);assert.equal(el('back').dataset.href,'#/import-profile');
+  await reset();await open('#/import-profile/1');await file(9);assert.equal(hash(),'#/pick-commands/1');await submit();
+  assert.deepEqual(posts(),[{path:'commands/import',body:{deviceId:'1',payload:'Mute|G:Mute\nPower|G:Power\nWeird|G:Weird',revision:30}}]);assert.deepEqual(note(),['Commands saved locally.','false']);
+  await reset();await open('#/add-device');await open('#/add-learn');assert.equal(el('review-learned').disabled,true);
+  fill({'draft-command':' Mute '});answers['POST commands/learn']={mode:'nec',nec:'1'};await submit();assert.deepEqual(note(),['No replayable signal captured. Try again.','true']);
+  answers['POST commands/learn']={raw:'F9P1'};await submit();assert.deepEqual(note(),['Command captured.','false']);assert.equal(el('learned-commands').textContent,'Mute');calls.length=0;
+  await submit();assert.deepEqual(note(),['That command name is already in this profile.','true']);assert.deepEqual(calls,[]);
+  await click('[data-review-learned]');assert.equal(hash(),'#/add-details');assert.match(content.innerHTML,/2\. Details/);assert.equal(el('back').dataset.href,'#/add-learn');
+  fill({'device-name':'',manufacturer:'Acme',model:'One','device-type':'Other'});await submit();assert.equal(hash(),'#/add-review');
+  answers['POST devices']=()=>{ir=[...ir,{id:'8',name:'Acme One',commands:[{name:'Mute'}]}];return {ok:true,deviceId:'8'};};await submit('setup-review','later');
+  assert.deepEqual(posts().map(c=>[c.path,c.body.name,c.body.payload,c.body.source]),[['devices','Acme One','Mute|raw|F9P1','Learned from remote']]);assert.equal(hash(),'#/device/8');assert.deepEqual(note(),['Device saved. No commands were sent.','false']);assert.equal(state.retry,null);
+  // An answer that arrives after leaving the screen changes nothing there.
+  let late;await open('#/add-device');await open('#/add-learn');answers['POST commands/learn']=()=>new Promise((resolve,reject)=>late=reject);fill({'draft-command':'Play'});const waiting=submit();await settle();state.draft=null;await open('#/manage');late(Error('too late'));await waiting;assert.equal(el('notice').textContent,'');
+
+  // Search sources: checked before they are added, kept on this phone, and one that fails does not stop the others.
+  await reset();await open('#/find-profile/1');const body=()=>el('sources-body').innerHTML;
+  assert.match(content.innerHTML,/id="profile-brand" name="profile-brand" value="LG"/,'a saved device starts from its own details');
+  const add=async repo=>{fill({'source-repo':repo,'source-branch':'','source-folder':'','source-layout':'brand'});await submit('source-form');};
+  await add('nonsense');assert.match(note()[0],/owner\/name/);
+  github=url=>url.includes('/o/r')?(url.includes('/git/')?{ok:true,status:200,json:async()=>({tree:[{type:'blob',path:'LG/C9.ir'}]})}:{ok:true,status:200,json:async()=>({default_branch:'main'})}):url.includes('/o/')?{ok:false,status:404}:{ok:true,status:200,json:async()=>({tree})};
+  await add('o/missing');assert.match(note()[0],/not found/);assert.equal(store.has('harmony-sources'),false);
+  await add('o/r');assert.deepEqual(note(),['Added o/r: 1 profile file.','false']);assert.match(body(),/data-source-remove="1"/);await add('O/R');assert.match(note()[0],/already in the list/);
+  change('[data-source-on]',{dataset:{sourceOn:'0'},checked:false});assert.equal(JSON.parse(store.get('harmony-sources')).builtinOff,true);
+  await click('[data-source-remove]',{sourceRemove:'1'});assert.deepEqual(JSON.parse(store.get('harmony-sources')).custom,[]);
+  store.delete('harmony-sources');X.resetProfiles();
+  // The file readers are loaded only when a profile is opened; a failed load is reported and can be tried again.
+  const parser=context.window.harmonyParseProfile,scripts=[],realCreate=context.document.createElement;delete context.window.harmonyParseProfile;
+  context.document.createElement=()=>({remove(){}});context.document.head={append:script=>{scripts.push(script);if(scripts.length>1){context.window.harmonyParseProfile=parser;script.onload();}else script.onerror();}};
+  await open('#/import-profile/1');await file(9);assert.deepEqual(note(),['Could not reach the hub. Check the connection and try again.','true']);assert.equal(scripts[0].src,'/profiles.js');
+  await file(9);assert.equal(hash(),'#/pick-commands/1');assert.doesNotMatch(html,/profiles\.js/);
+  context.document.createElement=realCreate;delete context.document.head;delete context.window.harmonyParseProfile;context.fetch=realFetch;context.history=realHistory;
+  state.draft=state.retry=state.pick=null;context.location.hash='#/setup';
+  console.log('Importing, learning a new device and the search sources work as in the original UI');
+}
 // Typing: what is sent for each change, in order, in chunks.
 {
   assert.equal(X.typingPlan('','abc'),'abc');assert.equal(X.typingPlan('abc','abcd'),'d');assert.equal(X.typingPlan('abc','ab'),'\b');
