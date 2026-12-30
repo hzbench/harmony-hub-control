@@ -1,5 +1,8 @@
 :root{color-scheme:light dark;--bg:#eef0f2;--surface:#fff;--control:#f2f3f5;--ink:#16181c;--muted:#5f656c;--line:#e2e4e8;--accent:#1f6f4a;--warn:#b45309;--danger:#b42318;--focus:#156bac;--radius:14px}
 @media(prefers-color-scheme:dark){:root{--bg:#121417;--surface:#1c1f24;--control:#2a2e35;--ink:#eef0f3;--muted:#aab2bd;--line:#343a43;--accent:#6fcf9f;--warn:#f0a35a;--danger:#ff8e97;--focus:#84bfff}}
+/* A theme chosen in Settings wins over the phone's own. */
+:root[data-theme=light]{color-scheme:light;--bg:#eef0f2;--surface:#fff;--control:#f2f3f5;--ink:#16181c;--muted:#5f656c;--line:#e2e4e8;--accent:#1f6f4a;--warn:#b45309;--danger:#b42318;--focus:#156bac}
+:root[data-theme=dark]{color-scheme:dark;--bg:#121417;--surface:#1c1f24;--control:#2a2e35;--ink:#eef0f3;--muted:#aab2bd;--line:#343a43;--accent:#6fcf9f;--warn:#f0a35a;--danger:#ff8e97;--focus:#84bfff}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif}
 [hidden]{display:none!important}
@@ -161,3 +164,21 @@ dialog.sheet .add-row{width:100%}
 .row-counts{display:flex;gap:4px}
 .row-count{min-width:36px;min-height:40px;padding:0}
 .row-count[aria-pressed="true"]{background:var(--accent);color:var(--surface)}
+/* Settings */
+.card-form+.card-form{margin-top:0}
+.card-form p{margin:4px 0;font-size:15px}
+.card-form p.card-status{color:var(--ink)}
+.card-form p.warning{color:var(--danger)}
+.card-form input[type=file]{padding:9px 12px;width:100%}
+.card-form label.check-row{display:flex;align-items:center;gap:12px;min-height:44px;font-size:16px;font-weight:400;color:var(--ink)}
+.card-form .check-row input{width:22px;height:22px;min-height:0;margin:0;accent-color:var(--accent);flex-shrink:0}
+.card-button{align-self:flex-start;padding:0 16px;font-weight:600}
+.card-button:not(:first-of-type){margin-top:8px}
+.row-button{padding:0 14px;font-size:14px;font-weight:600;flex-shrink:0}
+.card-button:disabled,.row-button:disabled{color:var(--muted);cursor:default}
+.card-form summary{min-height:44px;line-height:44px;font-size:15px;font-weight:600;cursor:pointer}
+.event-list{list-style:none;margin:0;padding:0}
+.event-list li{display:flex;flex-direction:column;gap:2px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}
+.event-list strong{font-weight:600}
+/* These forms can be longer than the screen: the answer to a tap stays in view. */
+body:is([data-screen=controllers],[data-screen=backups],[data-screen=mqtt],[data-screen=wifi]) #notice{position:sticky;top:0;z-index:4;min-height:30px;margin:0;padding:4px 20px;background:var(--bg)}

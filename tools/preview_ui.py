@@ -53,6 +53,12 @@ def network_status():
 installed = {"version": "0.1.0", "result": ""}
 
 
+# Settings fixtures: who is paired, and the MQTT form as the hub reports it (never with the password).
+controllers = [{"id": "fixture", "name": "This phone", "role": "owner"}, {"id": "ha", "name": "Home Assistant", "role": "control"},
+               {"id": "tablet", "name": "Kitchen tablet", "role": "pending"}]
+mqtt = {"ok": True, "enabled": True, "broker": {"host": "192.0.2.20", "port": 1883, "username": "harmony"}, "status": {"state": "connected"}}
+
+
 session_role = {"role": "owner"}   # --role control answers as a paired controller who is not the owner
 # With --slow N an activity start takes N seconds and can be cancelled, so its progress can be watched on a phone.
 slow = {"seconds": 0, "started": 0.0, "cancelled": False, "request": {}}
@@ -76,7 +82,9 @@ class Preview(BaseHTTPRequestHandler):
                      "/api/v1/session": {"role": session_role["role"], "id": "fixture", "csrf": "fixture", "buttonAvailable": True},
                      "/api/v1/configuration": configuration, "/api/v1/devices": {"devices": devices},
                      "/api/v1/bluetooth/devices": {"devices": []}, "/api/v1/network/devices": {"devices": network_devices()},
-                     "/api/v1/network/status": network_status(),
+                     "/api/v1/network/status": network_status(), "/api/v1/controllers": controllers, "/api/v1/integrations/mqtt": mqtt,
+                     "/api/v1/backups/portable": {"schemaVersion": 1, "kind": "portable-setup", "configuration": configuration, "resources": {}},
+                     "/api/v1/backups/full": {"schemaVersion": 1, "kind": "sensitive-hub-backup", "configuration": configuration, "resources": {}, "wifi": "fixture"},
                      "/api/v1/operations": {"state": "completed", "result": {"ok": True, "reply": "Fixture Roku", "apps": FIXTURE_APPS}}}
         if path == "/api/v1/operations" and slow["seconds"] and "fixture-activity" in self.path:
             elapsed = time.time() - slow["started"]
@@ -114,6 +122,19 @@ class Preview(BaseHTTPRequestHandler):
             if self.path.endswith("/apply"):
                 installed.update(version=installed.get("next", installed["version"]), result="Release passed startup health checks (fixture)")
             return self.reply({"ok": True})
+        if self.path == "/api/v1/controllers":  # approve or revoke; the hub answers with the new list
+            if body.get("action") == "revoke":
+                controllers[:] = [c for c in controllers if c["id"] != body.get("id")]
+            for c in controllers:
+                if c["id"] == body.get("id"):
+                    c["role"] = "control"
+            return self.reply(controllers)
+        if self.path == "/api/v1/integrations/mqtt":
+            mqtt.update(enabled=body["enabled"], broker={k: body[k] for k in ("host", "port", "username")},
+                        status={"state": "connecting" if body["enabled"] else "disabled"})
+            return self.reply(mqtt)
+        if self.path in ("/api/v1/network/wifi", "/api/v1/network/confirm", "/api/v1/maintenance/reboot"):
+            return self.reply({"ok": True})
         if self.path == "/api/v1/controllers/upgrade":
             return self.reply({"ok": True})
         if self.path == "/api/v1/operations" and body.get("action") == "cancel":
@@ -143,6 +164,9 @@ class Preview(BaseHTTPRequestHandler):
             configuration["layouts"].pop(body.get("deviceId"), None)
             configuration["deviceSetup"].pop(body.get("deviceId"), None)
             configuration["revision"] += 1
+            return self.reply({"ok": True})
+        if self.path == "/api/v1/backups/restore":
+            configuration.update(body["backup"]["configuration"], revision=configuration["revision"] + 1)
             return self.reply({"ok": True})
         if self.path == "/api/v1/configuration":
             configuration.update(body["configuration"])
