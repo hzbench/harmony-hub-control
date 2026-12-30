@@ -146,10 +146,11 @@ const screens = {
 // own estimate (activities/state) so a change made elsewhere (Home Assistant, another phone) shows too.
 const ACTIVITY_KEY = 'harmony-activity';
 const activeActivity = () => state.config?.activities?.find(a=>a.id===readLocal(ACTIVITY_KEY));
-// The Android app keeps Play / Mute / Volume − / Volume + buttons on the lock screen while an
+// The Android app keeps Play / Mute / Volume − / Volume + / OK buttons on the lock screen while an
 // activity runs. It cannot work out which command each one sends, so the page does:
 // the same choice the hardware volume keys make. An empty string means nothing is running.
-const LOCK_SCREEN_BUTTONS = [['play','Play'],['mute','Mute'],['volumedown','Volume down'],['volumeup','Volume up']];
+// OK is last so that released versions of the app, which keep the first four, never lose one of those to it.
+const LOCK_SCREEN_BUTTONS = [['play','Play'],['mute','Mute'],['volumedown','Volume down'],['volumeup','Volume up'],['ok','OK']];
 function announceRunning() {
   const activity = activeActivity();
   const buttons = activity ? LOCK_SCREEN_BUTTONS.flatMap(([slot,label])=>{
@@ -967,9 +968,17 @@ function volumeTarget(activity, slot) {
   // What the person sees on the remote comes first: the grid, then the fixed row. Only then the devices'
   // own commands, so the lock screen's Play is the Roku's Play when that is what the remote shows,
   // not a sound bar's Play_Pause that happens to come first in the start steps.
-  const fromScreen = [...(activity.screen?.cells||[]),...(activity.screen?.pinned||[])].filter(c=>aliases.includes(norm(c.command)))
-    .map(c=>resolveCell(c)).find(Boolean);
+  const cells=activity.screen?.cells||[], pinned=activity.screen?.pinned||[], columns=activity.screen?.columns||4;
+  // OK is read in the order the remote draws it (by grid slot), so with two on the screen it is the page's OK button.
+  const onScreen = slot==='ok' ? [...visibleEntries(cells,GRID_SLOTS),...visibleEntries(pinned,columns)].map(e=>e.cell) : [...cells,...pinned];
+  const fromScreen = onScreen.filter(c=>aliases.includes(norm(c.command))).map(c=>resolveCell(c)).find(Boolean);
   if(fromScreen)return {device:fromScreen.device, command:fromScreen.command.name};
+  if(slot==='ok') {   // never guessed from the start steps: only the device the remote's arrows drive
+    const arrows = ['up','down','left','right'].flatMap(key=>CONTROLS.find(c=>c[0]===key)[3]);
+    const device = onScreen.filter(c=>arrows.includes(norm(c.command))).map(c=>resolveCell(c)).find(Boolean)?.device;
+    const command = device&&matchCommand(device.commands||[],aliases);
+    return command ? {device, command:command.name} : null;
+  }
   for(const id of new Set((activity.steps||[]).map(s=>s.deviceId).filter(Boolean))) {
     const device=state.devices.find(d=>d.id===id), command=device&&matchCommand(device.commands||[],aliases);
     if(command)return {device, command:command.name};
