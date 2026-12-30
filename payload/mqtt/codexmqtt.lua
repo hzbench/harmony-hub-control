@@ -205,7 +205,7 @@ local function statePayload(cfg, inventory)
   if id == "-1" or id == "power-off" then label = "PowerOff"
   else for _, a in ipairs(activities()) do if a.id == id then label = activityLabel(a) end end end
   local ip = system.getNetworkAttribute("ipaddr")
-  return json.encode({activityId = id, activity = label, stateEstimated = true,
+  return json.encode({activityId = id, activity = label, stateEstimated = true, restored = state.restored,
     firmware = system.getFirmwareVersion(), ip = ip, hostname = system.getHostName(),
     webui = "http://" .. tostring(ip) .. ":8080/", mqttClientId = cfg.clientId,
     deviceCount = inventory.deviceCount, commandCount = inventory.totalCommandCount})

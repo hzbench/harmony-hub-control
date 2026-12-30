@@ -52,7 +52,9 @@ Devices are found by id or exact name only.
 The Activity selector contains local activities created in the hub UI. Remote
 turn-on requires an `activity`; turn-off runs the current activity's exit steps.
 It does not send power-off to every saved device. Power and input states remain
-estimates. After a restart or failed sequence, activity state is unknown.
+estimates. After a restart the hub restores the activity it remembered, without sending anything; nothing has
+confirmed that the devices are still on, so turning off after a power cut may toggle devices on. The `/go/` page
+offers **It's off** for this, and the MQTT state carries `restored`. After a failed sequence the state is unknown.
 
 Device editing, learning and profile imports now belong in the hub UI. The old
 `harmony_owner.create_device`, import, learning and other management services are
