@@ -2436,7 +2436,7 @@ console.log('Switching screens clears the previous screen’s handlers');
   await reset();await open('#/activity-new');assert.doesNotMatch(content.innerHTML,/data-delete-activity|#\/edit\//);assert.match(content.innerHTML,/required maxlength="64"/);
   type('#activity-name',{value:'Movie'});
   await click('[data-add-step]',{addStep:'steps'});await click('[data-add-step]',{addStep:'steps'});await click('[data-add-step]',{addStep:'exitSteps'});
-  assert.match(content.innerHTML,/>Delay \(ms\)</);assert.match(content.innerHTML,/min="0" max="30000" step="100"/);
+  assert.match(content.innerHTML,/>Delay \(ms\)</);assert.match(content.innerHTML,/min="0" max="30000" step="1"/);
   choose('steps:0','deviceId','b');choose('steps:0','command','Up');choose('steps:0','role','power-on');type('[data-key=delayMs]',{value:'700',dataset:{step:'steps:0'}});
   assert.match(content.innerHTML,/>Delay after \(ms\)</);assert.match(content.innerHTML,/TV &lt;1&gt;/);
   await click('[data-step-down]',{stepDown:'steps:0'});assert.deepEqual(calls,[]);
