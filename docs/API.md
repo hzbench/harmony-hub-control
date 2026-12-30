@@ -63,8 +63,8 @@ address and port; DNS aliases and cross-origin requests are rejected.
 | commands/send | POST | Enqueue a saved IR tap/hold or Bluetooth key |
 | commands/save, commands/import | POST | Owner command editing/import |
 | commands/learn | POST | Owner IR capture |
-| activities/run | POST | Enqueue local activity or estimated-state repair |
-| activities/state | GET | Estimated local activity; empty ID means unknown |
+| activities/run | POST | Enqueue local activity, power off, "it's off" or estimated-state repair |
+| activities/state | GET | Estimated local activity; empty ID means unknown; `restored` after a restart |
 | activities/native | GET | Preserved original native activities |
 | operations?id=<id> | GET | Operation state/result |
 | operations | POST | Cancel or renew an owned hold |
@@ -97,6 +97,29 @@ hold stops after 30 seconds. Only its controller or the owner can cancel it.
 Browser, activity and MQTT requests share one serialized command coordinator.
 Activities may queue child operations; cancelling or revoking their controller
 also stops the sequence. Bluetooth long holds are not advertised.
+
+## Running Activity
+
+`POST activities/run` takes `{"activityId":"<id>"}`. Two IDs are not activities, and need the same
+permission as starting one:
+
+| ID | Effect |
+| --- | --- |
+| `-1` | Stop: send the running activity's exit steps |
+| `-2` | "It's off": forget the running activity and send nothing (only while `restored`, otherwise 409) |
+
+After either one, `activities/state` reports `power-off`. With a saved activity, `"fixState":true`
+sends its start steps again without the usual skipping.
+
+The hub remembers the running activity in `/data/codex/local/activity-last.json`, written only when it
+changes, so Stop and switching work as before after the hub or its activity service restarts. Starting up
+sends no commands, and until an activity succeeds no power-on step is skipped. An activity request that was waiting or under way at the restart ends as `failed` and
+is never carried out later.
+
+After such a restart `activities/state` includes `"restored":true` until the next activity, Stop or
+"it's off". If the restart came during a switch or stop, or after a cancelled one, `activityId` is empty:
+nothing is claimed to be on, but Stop still sends the exit steps of the activity that ran before.
+Without a readable file nothing is running, and `restored` is absent.
 
 ## Configuration And Backups
 

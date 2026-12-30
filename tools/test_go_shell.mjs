@@ -212,6 +212,44 @@ console.log('Stop sends the hub power-off request and clears the running activit
   context.location.hash='#/activities';
   console.log('The page takes the hub\'s estimate of what is running, but not mid-operation or just after its own change');
 }
+// ---- After a hub restart: say that the state was restored, and offer "It's off" ----
+{
+  const {syncHubActivity}=context.exports;
+  let now=Date.now()+60000;context.Date=class extends Date{static now(){return now;}};
+  const sync=async hub=>{hubState=hub;const changed=await syncHubActivity();draw();return changed;};
+  context.location.hash='#/activities';store.set('harmony-activity','watch');
+  await sync({activityId:'watch',estimated:true});
+  assert.ok(content.innerHTML.startsWith('<div class="list">'),'nothing is said without a restart');
+  assert.equal(await sync({activityId:'watch',estimated:true,restored:true}),true,'the same activity, but now restored: redraw');
+  assert.equal(await syncHubActivity(),false,'and only once');
+  assert.match(content.innerHTML,/restarted and restored “Watch &lt;TV&gt;” as running/);assert.match(content.innerHTML,/data-forget[^>]*>It’s off</);
+  assert.equal(content.innerHTML.split('data-stop').length,2,'the row has the only Stop');
+  // A refused "It's off" changes nothing.
+  const realOperation=context.operation;context.operation=async()=>{throw Error('hub error');};
+  await click({forget:''});context.operation=realOperation;draw();
+  assert.match(content.innerHTML,/data-forget/);assert.doesNotMatch(content.innerHTML,/Device state is unknown/);assert.equal(store.get('harmony-activity'),'watch');
+  calls.length=0;await click({forget:''});
+  assert.deepEqual(calls.map(c=>[c.path,c.activityId]),[['activities/run','-2']],'one request, which sends no command');
+  assert.equal(store.get('harmony-activity'),'');assert.doesNotMatch(content.innerHTML,/data-forget/);
+  assert.match(el('notice').textContent,/Nothing was sent/);
+  // Restarted in the middle of a switch: no row has a Stop, so it is offered with the message.
+  now+=10000;assert.equal(await sync({activityId:'',estimated:true,restored:true}),true);
+  assert.match(content.innerHTML,/not whether its devices are still on/);assert.match(content.innerHTML,/data-stop>Power off</);assert.match(content.innerHTML,/data-forget/);
+  // A slow Stop from there shows its progress and can be cancelled.
+  const timers=[],realTimeout=context.setTimeout;context.setTimeout=fn=>timers.push(fn);
+  let finish;pending=new Promise(resolve=>{finish=resolve;});calls.length=0;
+  const stopping=click({stop:''});for(let i=0;i<10;i++)await Promise.resolve();
+  timers.forEach(fn=>fn());
+  assert.match(content.innerHTML,/Powering off…/);assert.match(content.innerHTML,/data-cancel[^>]*>Stop powering off</);assert.doesNotMatch(content.innerHTML,/data-forget/);
+  finish({state:'completed'});await stopping;pending=null;context.setTimeout=realTimeout;
+  assert.deepEqual(calls.map(c=>c.activityId),['-1']);
+  assert.ok(content.innerHTML.startsWith('<div class="list">'),'Stop ends the message');
+  // Another phone's start ends it too.
+  now+=10000;await sync({activityId:'',estimated:true,restored:true});
+  assert.equal(await sync({activityId:'',estimated:true}),true);assert.doesNotMatch(content.innerHTML,/data-forget/);
+  delete context.Date;hubState={activityId:'',estimated:true};
+  console.log('After a hub restart the list says the state was restored and offers "It\'s off", which sends one "-2" request');
+}
 store.set('harmony-activity','watch');calls.length=0;outcome='cancelled';context.location.hash='#/activities';draw();
 const announcedBefore=announced.length;
 await click({open:'empty'});assert.equal(announced.length,announcedBefore,'a cancelled start announces nothing');

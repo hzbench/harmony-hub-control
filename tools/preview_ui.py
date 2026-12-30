@@ -57,6 +57,9 @@ session_role = {"role": "owner"}   # --role control answers as a paired controll
 # With --slow N an activity start takes N seconds and can be cancelled, so its progress can be watched on a phone.
 slow = {"seconds": 0, "started": 0.0, "cancelled": False, "request": {}}
 
+# With --restored the fixture answers activities/state like a hub that restarted ({} = the page keeps its own value).
+activity_state = {}
+
 
 class Preview(BaseHTTPRequestHandler):
     def reply(self, value, status=200):
@@ -79,6 +82,8 @@ class Preview(BaseHTTPRequestHandler):
             elapsed = time.time() - slow["started"]
             state = "cancelled" if slow["cancelled"] else "completed" if elapsed >= slow["seconds"] else "running"
             return self.reply({"state": state, "result": {"ok": state == "completed"}})
+        if path == "/api/v1/activities/state" and activity_state:
+            return self.reply(activity_state)
         if path in responses:
             return self.reply(responses[path])
         name = {"/": "index.html", "/go": "go.html", "/go/": "go.html"}.get(path) or (path[4:] if path.startswith("/go/") else path[1:])
@@ -118,6 +123,10 @@ class Preview(BaseHTTPRequestHandler):
             return self.reply({"id": body.get("id"), "state": "running"})
         if self.path == "/api/v1/activities/run":
             slow.update(started=time.time(), cancelled=False, request=body)
+            sys.stderr.write("RUN %s\n" % json.dumps(body, sort_keys=True))
+            if activity_state:
+                activity_state.clear()
+                activity_state.update(activityId="power-off" if body["activityId"] in ("-1", "-2") else body["activityId"], estimated=True)
             return self.reply({"id": "fixture-activity", "state": "running" if slow["seconds"] else "completed"}, 202)
         if body.get("revision") != configuration["revision"]:
             return self.reply({"error": "Configuration changed in another browser. Reload before saving."}, 409)
@@ -157,7 +166,12 @@ if __name__ == "__main__":
                          help="Make an activity start take this long (and be cancellable) instead of finishing at once.")
     parser.add_argument("--role", choices=["owner", "control"], default="owner",
                          help="Answer as this kind of browser: 'control' is a paired controller who is not the owner.")
+    parser.add_argument("--restored", metavar="ACTIVITY", nargs="?", const="",
+                         help="Answer as a hub that restarted: with an activity ID (watch) while it was running, "
+                              "without one in the middle of a switch.")
     args = parser.parse_args()
+    if args.restored is not None:
+        activity_state.update(activityId=args.restored, estimated=True, restored=True)
     slow["seconds"] = args.slow
     session_role["role"] = args.role
     if args.host not in ("127.0.0.1", "localhost") and not args.allow_lan:

@@ -170,8 +170,10 @@ end, function(path) files[path] = nil; return true end
 local root = "/tmp/harmony-operations/"
 local sequence = {id = "delayed", kind = "activity", state = "queued",
   request = {id = "local-test", steps = {{kind = "delay", delayMs = 200}, {deviceId = "tv", command = "On"}}, exitSteps = {{deviceId = "tv", command = "Off"}}}}
-files[root .. "activity-current"], files[root .. "delayed.json"] = sequence.id, sequence
+-- Queued once the task is up: what is still queued when it starts is refused (see the restart tests below).
 local activityWorker = coroutine.create(tasks["harmony-local-activities"])
+assert(coroutine.resume(activityWorker) and #requested == 2)
+files[root .. "activity-current"], files[root .. "delayed.json"] = sequence.id, sequence
 local resumed, wait = coroutine.resume(activityWorker)
 assert(resumed and wait == 100 and sequence.state == "running")
 assert(coroutine.resume(activityWorker))
@@ -207,3 +209,152 @@ assert(again.state == "completed" and #requested == 0, "a second Stop sends noth
 io.open, os.rename, os.remove = oldOpen, oldRename, oldRemove
 package.loaded.json.decode, package.loaded.json.encode = rawDecode, rawEncode
 print("Local activity switching, estimated-state repair and cancellation passed")
+
+-- Restarts: the running activity is remembered on flash and nothing is ever sent on start.
+do
+  local cjson = require("cjson")
+  local LAST, STATE = "/data/codex/local/activity-last.json", root .. "activity-state.json"
+  local tmp, sent, worker, serial, flashWrites, flashFull, restarted = {}, {}, nil, 0, 0, false, nil
+  local oldJson, oldAddTask = package.loaded.json, sys.addTask
+  package.loaded.json = cjson
+  io.open = function(path, mode)
+    if mode == "w" then
+      local flash = path:match("^/data/")
+      if flash then flashWrites = flashWrites + 1 end
+      return {write = function(_, value)
+        if flash and flashFull then tmp[path] = ""; return nil, "No space left on device" end
+        tmp[path] = value; return true
+      end, close = function() return true end}
+    end
+    if tmp[path] == nil then return nil end
+    return {read = function() return tmp[path] end, close = function() return true end}
+  end
+  os.rename = function(from, to)
+    if tmp[from] == nil then return nil end
+    tmp[to], tmp[from] = tmp[from], nil; return true
+  end
+  os.remove = function(path) tmp[path] = nil; return true end
+  local function state() return cjson.decode(tmp[STATE]) end
+  local function last() return tmp[LAST] and cjson.decode(tmp[LAST]) end
+  local function opState(op) return cjson.decode(tmp[root .. op .. ".json"]).state end
+  local function pump(n) for _ = 1, n do assert(coroutine.resume(worker)) end end
+  local function sends(expected, why)
+    local got = table.concat(sent, " ")
+    assert(got == expected, why .. ": sent '" .. got .. "', expected '" .. expected .. "'"); sent = {}
+  end
+  -- A new Lua state in the hub: a fresh module and task. A reboot also empties /tmp.
+  local function restart(reboot)
+    sends("", "nothing unexpected before the restart")
+    if reboot then for path in pairs(tmp) do if path:match("^/tmp/") then tmp[path] = nil end end end
+    local module, task = assert(loadfile("payload/core/localcore.lua"))(), nil
+    sys.addTask = function(name, fn) if name == "harmony-local-activities" then task = fn end return name end
+    module.command = function(command)
+      sent[#sent + 1] = command.deviceId .. ":" .. command.command
+      local child = "child-" .. serial .. "-" .. #sent
+      tmp[root .. child .. ".json"] = '{"state":"completed"}'
+      return {id = child}
+    end
+    module.start()
+    worker, restarted = coroutine.create(task), module
+    pump(30)
+    sends("", "a restart sends nothing")
+  end
+  local ACTIVITIES = {
+    tv = {id = "tv", name = "TV", steps = {{deviceId = "tv", command = "On", role = "power-on"}, {deviceId = "tv", command = "HDMI1"}},
+      exitSteps = {{deviceId = "tv", command = "Off"}, {deviceId = "amp", command = "Off"}}},
+    music = {id = "music", steps = {{deviceId = "amp", command = "On", role = "power-on"}}, exitSteps = {{deviceId = "amp", command = "Off"}}},
+    slow = {id = "slow", steps = {{deviceId = "fan", command = "On"}, {kind = "delay", delayMs = 1000}, {deviceId = "fan", command = "High"}}, exitSteps = {}},
+    broken = {id = "broken", steps = {{deviceId = "bad"}}, exitSteps = {}},
+    stop = {id = "power-off", steps = {}, exitSteps = {}, stopAll = true},
+    off = {id = "power-off", steps = {}, exitSteps = {}, forget = true}}
+  local function queue(name)
+    serial = serial + 1; local op = "op-" .. serial
+    tmp[root .. op .. ".json"] = cjson.encode({id = op, kind = "activity", state = "queued", request = ACTIVITIES[name]})
+    tmp[root .. "activity-current"] = op
+    return op
+  end
+  local function run(name) local op = queue(name); pump(40); assert(opState(op) == "completed", name .. " is " .. opState(op)); return op end
+  local function fresh() tmp, sent = {}, {}; restart(true) end
+
+  for _, reboot in ipairs({false, true}) do
+    -- Idle.
+    fresh(); restart(reboot)
+    assert(state().activityId == "" and state().restored == nil and not tmp[LAST])
+    run("stop"); sends("", "nothing to stop"); assert(not tmp[LAST])
+    -- Running: Stop powers off, and only once.
+    run("tv"); sends("tv:On tv:HDMI1", "start"); assert(state().activityId == "tv" and state().restored == nil)
+    assert(last().activityId == "tv" and last().request.exitSteps[2].deviceId == "amp" and last().request.name == "TV")
+    restart(reboot)
+    assert(state().activityId == "tv" and state().restored == true and state().estimated == true)
+    restart(reboot); assert(state().restored == true, "a second restart remembers it too")
+    run("stop"); sends("tv:Off amp:Off", "Stop after a restart")
+    assert(state().activityId == "power-off" and state().restored == nil and not tmp[LAST])
+    -- After Stop.
+    restart(reboot)
+    assert(state().activityId == "" and state().restored == nil)
+    run("stop"); sends("", "a Stop after Stop and a restart")
+    -- Switching after a restart is the same as without one: shared devices stay on.
+    run("tv"); sent = {}; run("music"); sends("tv:Off amp:On", "a switch without a restart")
+    run("stop"); run("tv"); sent = {}; restart(reboot)
+    run("music"); sends("tv:Off amp:On", "the same switch after a restart")
+    assert(state().activityId == "music" and state().restored == nil and last().activityId == "music")
+    -- A restored activity is unconfirmed: a power cut may have switched the device off, so power-on is sent again.
+    run("stop"); run("tv"); sent = {}; run("tv"); sends("amp:Off tv:HDMI1", "no second power-on without a restart")
+    restart(reboot); run("tv"); sends("amp:Off tv:On tv:HDMI1", "power-on again after a restart")
+    run("tv"); sends("amp:Off tv:HDMI1", "confirmed once that succeeded")
+    -- In the middle of a switch: the old activity is kept, nothing is claimed to be on, the rest is not sent.
+    run("tv"); sent = {}
+    local switching = queue("slow"); pump(5); sends("tv:Off amp:Off fan:On", "half a switch")
+    assert(opState(switching) == "running" and last().activityId == "" and last().request.id == "tv")
+    restart(reboot)
+    assert(state().activityId == "" and state().restored == true)
+    if not reboot then assert(opState(switching) == "failed") end
+    run("stop"); sends("tv:Off amp:Off", "Stop after a restart in the middle of a switch"); assert(not tmp[LAST])
+    -- "It's off" forgets and sends nothing, then or later.
+    run("tv"); sent = {}; restart(reboot)
+    run("off"); sends("", "It's off"); assert(state().activityId == "power-off" and state().restored == nil and not tmp[LAST])
+    run("stop"); sends("", "Stop after It's off"); restart(reboot); assert(state().restored == nil)
+  end
+
+  -- Still queued when the task stops (it had no time to take it): refused, not carried out late.
+  for _, name in ipairs({"stop", "music", "off"}) do
+    fresh(); run("tv"); sent = {}
+    local waiting = queue(name); restart(false)
+    assert(opState(waiting) == "failed", name .. " is " .. opState(waiting))
+    assert(state().activityId == "tv" and state().restored == true and last().activityId == "tv", "it changed nothing")
+    run("stop"); sends("tv:Off amp:Off", "a new Stop still works")
+  end
+  fresh(); local first = queue("tv"); restart(false); assert(opState(first) == "failed" and not tmp[LAST])
+
+  -- A cancelled switch keeps the old activity, across a restart too; a failed one forgets it, as before.
+  fresh(); run("tv"); sent = {}
+  local cancel = queue("slow"); pump(5); tmp[root .. cancel .. ".cancel"] = "1"; pump(3)
+  assert(opState(cancel) == "cancelled" and last().activityId == ""); sent = {}
+  restart(true); run("stop"); sends("tv:Off amp:Off", "Stop after a cancelled switch and a restart")
+  run("tv"); sent = {}
+  local command = restarted.command
+  restarted.command = function(c) if c.deviceId == "bad" then return nil, "no such device" end return command(c) end
+  local failed = queue("broken"); pump(5); assert(opState(failed) == "failed" and not tmp[LAST]); sent = {}
+
+  -- Flash is written only on a change.
+  fresh(); flashWrites = 0; pump(50); run("stop"); run("off"); assert(flashWrites == 0, "idle and Stop write nothing")
+  run("tv"); assert(flashWrites == 1); pump(50); assert(flashWrites == 1)
+  sent = {}; restart(false); assert(flashWrites == 1, "a restart writes nothing")
+  run("music"); assert(flashWrites == 3, "a switch: under way, then done"); sent = {}
+  -- A full flash: no half file, and not the previous activity either.
+  flashFull = true; run("tv"); sent = {}
+  assert(not tmp[LAST] and not tmp[LAST .. ".lua-new"] and state().activityId == "tv")
+  flashFull = false; run("stop"); sends("tv:Off amp:Off", "Stop works without the file")
+
+  -- Damaged files: nothing running, no crash.
+  for _, raw in ipairs({"", "{", "null", "[]", "7", '{"activityId":"tv"}', '{"activityId":"tv","request":{"id":"tv"}}',
+    '{"activityId":"tv","request":{"id":"music","steps":[],"exitSteps":[]}}', '{"request":{"id":"tv","steps":[],"exitSteps":[]}}',
+    '{"activityId":"tv","request":{"id":"tv","steps":[1],"exitSteps":[]}}', '{"activityId":"tv","request":{"id":"tv","steps":[],"exitSteps":"x"}}'}) do
+    fresh(); tmp[LAST] = raw; restart(true)
+    assert(state().activityId == "" and state().restored == nil and not tmp[LAST], raw)
+    run("stop"); sends("", "Stop with a damaged file")
+  end
+  io.open, os.rename, os.remove = oldOpen, oldRename, oldRemove
+  package.loaded.json, sys.addTask = oldJson, oldAddTask
+end
+print("Activity restarts: idle, running, switching, queued, stopped, It's off, full flash and damaged files passed; nothing is sent on start")

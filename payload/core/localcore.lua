@@ -5,6 +5,7 @@ local M = {}
 local started = false
 local ROOT = "/tmp/harmony-operations/"
 local RELOAD = "/data/codex/reload_resources"
+local LAST = "/data/codex/local/activity-last.json"
 
 -- Activity waits must yield through the stock Lua 5.1 scheduler.
 local function protected(fn, ...)
@@ -158,9 +159,11 @@ local function step(action, op)
   end
   return delay(tonumber(action.delayMs) or 0, op)
 end
-function M.runActivity(op, previous)
+-- `unconfirmed`: the previous activity was read back after a restart, so its devices may have lost power since.
+function M.runActivity(op, previous, unconfirmed)
   local activity = op.request
   if type(activity) ~= "table" or type(activity.steps) ~= "table" then return nil, "Invalid activity" end
+  if activity.forget then return true end -- "It's off": nothing is sent, not even the exit steps.
   if activity.stopAll then
     for _, action in ipairs(previous and previous.exitSteps or {}) do
       local ok, err = step(action, op); if not ok then return nil, err end
@@ -175,7 +178,7 @@ function M.runActivity(op, previous)
     end
   end
   local prior = {}
-  if previous and not activity.fixState then for _, action in ipairs(previous.steps or {}) do if action.deviceId then prior[action.deviceId] = true end end end
+  if previous and not activity.fixState and not unconfirmed then for _, action in ipairs(previous.steps or {}) do if action.deviceId then prior[action.deviceId] = true end end end
   for _, action in ipairs(activity.steps) do
     if not (action.role == "power-on" and prior[action.deviceId]) then
       local ok, err = step(action, op); if not ok then return nil, err end
@@ -183,33 +186,79 @@ function M.runActivity(op, previous)
   end
   return true
 end
+-- The running activity on flash, so a restart does not forget it: {activityId, request}. The ID is empty while a
+-- switch or stop is under way or was cancelled: Stop still needs the old exit steps, but nothing is claimed to be on.
+local function actionList(list)
+  if type(list) ~= "table" then return false end
+  for _, action in ipairs(list) do if type(action) ~= "table" then return false end end
+  return true
+end
+local function loadActivity()
+  local last = decode(LAST)
+  local request = last and last.request
+  if type(request) == "table" and id(request.id) and not request.stopAll and not request.forget
+    and (last.activityId == "" or last.activityId == request.id)
+    and actionList(request.steps) and (request.exitSteps == nil or actionList(request.exitSteps)) then
+    return {activityId = last.activityId, request = request}
+  end
+  if read(LAST) then os.remove(LAST) end -- Damaged: the same as nothing running.
+  return nil
+end
+-- Returns what is now on flash. Writes only on a change. If it cannot be saved the old file goes too:
+-- after a restart no activity is better than the wrong one.
+local function saveActivity(saved, activityId, request)
+  if not request then
+    if saved then os.remove(LAST) end
+    return nil
+  end
+  if saved and saved.activityId == activityId and saved.request == request then return saved end
+  local f, ok = io.open(LAST .. ".lua-new", "w"), nil
+  if f then
+    ok = f:write(json.encode({activityId = activityId, request = request}))
+    ok = f:close() and ok and os.rename(LAST .. ".lua-new", LAST)
+  end
+  if ok then return {activityId = activityId, request = request} end
+  os.remove(LAST .. ".lua-new"); os.remove(LAST)
+  return nil
+end
 local function activities()
-  local previous = nil
-  write(ROOT .. "activity-state.json", {activityId = "", estimated = true})
+  local saved = loadActivity()
+  local previous = saved and saved.request
+  -- Until something succeeds, power-on steps are sent again rather than skipped for devices assumed to be on.
+  local unconfirmed = saved ~= nil
+  write(ROOT .. "activity-state.json", {activityId = saved and saved.activityId or "", estimated = true, restored = saved and true or nil})
+  -- Nothing asked for before a restart may run after it: whoever pressed the button may be long gone.
   local current = read(ROOT .. "activity-current")
+  local stale = current
   if id(current) then
     local interrupted = decode(ROOT .. current .. ".json")
-    if interrupted and interrupted.kind == "activity" and interrupted.state == "running" then
-      interrupted.state = "failed"; interrupted.result = {ok = false, error = "Activity service restarted; device state is unknown"}
+    if interrupted and interrupted.kind == "activity" and (interrupted.state == "running" or interrupted.state == "queued") then
+      interrupted.result = {ok = false, error = interrupted.state == "queued" and "Activity service restarted; nothing was sent"
+        or "Activity service restarted; device state is unknown"}
+      interrupted.state = "failed"
       write(ROOT .. current .. ".json", interrupted)
     end
   end
   while true do
     write(ROOT .. "activities-ready", "1")
     local current = read(ROOT .. "activity-current")
-    if id(current) then
+    if id(current) and current ~= stale then
       local op = decode(ROOT .. current .. ".json")
       if op and op.kind == "activity" and op.state == "queued" then
         op.state = "running"; write(ROOT .. current .. ".json", op)
-        local called, ok, err = protected(M.runActivity, op, previous)
+        if type(op.request) == "table" and not op.request.forget then saved = saveActivity(saved, "", previous) end
+        local called, ok, err = protected(M.runActivity, op, previous, unconfirmed)
+        if ok then unconfirmed = false end
         if not called then err = tostring(ok); ok = nil end
         op.state = ok and "completed" or err == "cancelled" and "cancelled" or "failed"
         op.result = {ok = ok and true or false, error = err, stateEstimated = true}
         write(ROOT .. current .. ".json", op)
         -- A cancel stops the rest of the sequence but keeps what was running before, so Stop can still power it off.
-        if ok and not op.request.stopAll then previous = op.request
+        if ok and not op.request.stopAll and not op.request.forget then previous = op.request
         elseif ok or err ~= "cancelled" then previous = nil end
-        write(ROOT .. "activity-state.json", {activityId = ok and op.request.id or "", estimated = true})
+        local activityId = ok and op.request.id or ""
+        saved = saveActivity(saved, activityId, previous)
+        write(ROOT .. "activity-state.json", {activityId = activityId, estimated = true})
       end
     end
     system.sleep(100)
