@@ -611,7 +611,9 @@ exec cat '{base}/wpa-status.txt'
             assert status == 200 and activity == {"activityId": "", "estimated": True}
             # "It's off" (-2) needs what Stop (-1) needs, and becomes a request without a single command.
             (ops / "core-ready").write_text("1")
+            assert request("activities/run", {"activityId": "-2"}, upgrade_cookie, upgrade["csrf"])[0] == 409, "nothing restored to forget"
             for special, flag in (("-1", "stopAll"), ("-2", "forget")):
+                if special == "-2": (ops / "activity-state.json").write_text('{"activityId":"watch","estimated":true,"restored":true}')
                 assert request("activities/run", {"activityId": special})[0] == 401
                 assert request("activities/run", {"activityId": special}, upgrade_cookie)[0] == 403, "CSRF"
                 status, op, _ = request("activities/run", {"activityId": special}, upgrade_cookie, upgrade["csrf"])
