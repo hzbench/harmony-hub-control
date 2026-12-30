@@ -968,11 +968,17 @@ function volumeTarget(activity, slot) {
   // What the person sees on the remote comes first: the grid, then the fixed row. Only then the devices'
   // own commands, so the lock screen's Play is the Roku's Play when that is what the remote shows,
   // not a sound bar's Play_Pause that happens to come first in the start steps.
+  const cells=activity.screen?.cells||[], pinned=activity.screen?.pinned||[], columns=activity.screen?.columns||4;
   // OK is read in the order the remote draws it (by grid slot), so with two on the screen it is the page's OK button.
-  const {cells=[],pinned=[],columns=4} = activity.screen||{};
   const onScreen = slot==='ok' ? [...visibleEntries(cells,GRID_SLOTS),...visibleEntries(pinned,columns)].map(e=>e.cell) : [...cells,...pinned];
   const fromScreen = onScreen.filter(c=>aliases.includes(norm(c.command))).map(c=>resolveCell(c)).find(Boolean);
   if(fromScreen)return {device:fromScreen.device, command:fromScreen.command.name};
+  if(slot==='ok') {   // never guessed from the start steps: only the device the remote's arrows drive
+    const arrows = ['up','down','left','right'].flatMap(key=>CONTROLS.find(c=>c[0]===key)[3]);
+    const device = onScreen.filter(c=>arrows.includes(norm(c.command))).map(c=>resolveCell(c)).find(Boolean)?.device;
+    const command = device&&matchCommand(device.commands||[],aliases);
+    return command ? {device, command:command.name} : null;
+  }
   for(const id of new Set((activity.steps||[]).map(s=>s.deviceId).filter(Boolean))) {
     const device=state.devices.find(d=>d.id===id), command=device&&matchCommand(device.commands||[],aliases);
     if(command)return {device, command:command.name};
